@@ -1,6 +1,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
+#if !defined(_WIN32) || defined(__MSYS__) || defined(__CYGWIN__)
 #include <unistd.h>
+#endif
 #include "tests.h"
 
 struct tg_point *rand_points(struct tg_rect rect, int npoints) {
@@ -15,32 +17,9 @@ struct tg_point *rand_points(struct tg_rect rect, int npoints) {
 void test_index_pip_concave() {
     tg_env_set_index(TG_NATURAL);
     int N = 10000;
-    struct tg_ring *ring_none = RING_NONE(az);
-    struct tg_ring *ring_nat = RING_NATURAL(az);
-    struct tg_ring *ring_ystr = RING_YSTRIPES(az);
-    int hits_nat = 0;
-    int hits_ystr = 0;
-    int hits_none = 0;
-    struct tg_point *points = rand_points(tg_ring_rect(ring_nat), N);
-    for (int i = 0; i < N; i++) {
-        if (tg_ring_contains_point(ring_nat, points[i], true).hit) {
-            hits_nat++;
-        }
-    }
-    for (int i = 0; i < N; i++) {
-        if (tg_ring_contains_point(ring_ystr, points[i], true).hit) {
-            hits_ystr++;
-        }
-    }
-    for (int i = 0; i < N; i++) {
-        if (tg_ring_contains_point(ring_none, points[i], true).hit) {
-            hits_none++;
-        }
-    }
-    
-    assert(hits_nat == hits_ystr);
-    assert(hits_nat == hits_none);
-    free(points);
+    struct tg_ring *ring_none = RING_INDEX(TG_NONE, az);
+    struct tg_ring *ring_nat = RING_INDEX(TG_NATURAL, az);
+    struct tg_ring *ring_ystr = RING_INDEX(TG_YSTRIPES, az);
 
     // struct tg_ring *ring_none = RING_NONE(tx);
     
@@ -58,7 +37,76 @@ void test_index_pip_concave() {
     assert(!recteq(tg_ring_index_level_rect(ring_nat, 0, 0), R(0,0,0,0)));
     assert(recteq(tg_ring_index_level_rect(ring_nat, 0, -1), R(0,0,0,0)));
     assert(recteq(tg_ring_index_level_rect(ring_nat, -1, 0), R(0,0,0,0)));
+
+
+
+    struct tg_ring *ring_none2 = tg_ring_copy(ring_none);
+    struct tg_ring *ring_nat2 = tg_ring_copy(ring_nat);
+    struct tg_ring *ring_ystr2 = tg_ring_copy(ring_ystr);
+
+    {
+        int hits_nat = 0;
+        int hits_ystr = 0;
+        int hits_none = 0;
+        struct tg_point *points = rand_points(tg_ring_rect(ring_nat), N);
+        for (int i = 0; i < N; i++) {
+            if (tg_ring_contains_point(ring_nat, points[i], true).hit) {
+                hits_nat++;
+            }
+        }
+        for (int i = 0; i < N; i++) {
+            if (tg_ring_contains_point(ring_ystr, points[i], true).hit) {
+                hits_ystr++;
+            }
+        }
+        for (int i = 0; i < N; i++) {
+            if (tg_ring_contains_point(ring_none, points[i], true).hit) {
+                hits_none++;
+            }
+        }
+
+        assert(hits_nat == hits_ystr);
+        assert(hits_nat == hits_none);
+        free(points);
+    }
+
+
+    tg_ring_free(ring_none);
+    tg_ring_free(ring_nat);
+    tg_ring_free(ring_ystr);
+
+    {
+        int hits_nat = 0;
+        int hits_ystr = 0;
+        int hits_none = 0;
+        struct tg_point *points = rand_points(tg_ring_rect(ring_nat2), N);
+        for (int i = 0; i < N; i++) {
+            if (tg_ring_contains_point(ring_nat2, points[i], true).hit) {
+                hits_nat++;
+            }
+        }
+        for (int i = 0; i < N; i++) {
+            if (tg_ring_contains_point(ring_ystr2, points[i], true).hit) {
+                hits_ystr++;
+            }
+        }
+        for (int i = 0; i < N; i++) {
+            if (tg_ring_contains_point(ring_none2, points[i], true).hit) {
+                hits_none++;
+            }
+        }
+
+        assert(hits_nat == hits_ystr);
+        assert(hits_nat == hits_none);
+        free(points);
+    }
+
+    tg_ring_free(ring_none2);
+    tg_ring_free(ring_nat2);
+    tg_ring_free(ring_ystr2);
+
 }
+
 
 void test_index_pip_circle() {
     tg_env_set_index(TG_NATURAL);
@@ -322,7 +370,7 @@ void write_geom_multi_index_svg(const struct tg_geom *geom, char *path, enum svg
 
 
 void test_index_svg() {
-    mkdir("svg", 0700);
+    mkdir0("svg");
     char *states[] = { "tx", "az", "ri", "br", "bc" };
     for (size_t i = 0; i < sizeof(states)/sizeof(char*); i++) {
         struct tg_ring *ring_nat = (void*)gc_geom(load_geom(states[i], TG_NATURAL));
@@ -376,13 +424,9 @@ void test_index_svg() {
     
 }
 
-void test_index_ystripes_circle(void) {
-    struct tg_ring *ring = tg_circle_new_ix((struct tg_point) { -112, 33 }, 5, 
-        10000, TG_YSTRIPES);
-    assert(ring);
+void check_ystripes_circle(struct tg_ring *ring) {
     int npoints = 10000;
     struct tg_point *points = rand_points(tg_ring_rect(ring), npoints);
-
     int hits = 0;
     for (int i = 0; i < npoints; i++) {
         if (tg_ring_contains_point(ring, points[i], true).hit) {
@@ -390,11 +434,21 @@ void test_index_ystripes_circle(void) {
         }
     }
     if (hits < 7700 || hits > 8000) {
-        fprintf(stderr, "exected between 7700-8000, got: %d\n", hits);
+        fprintf(stderr, "expected between 7700-8000, got: %d\n", hits);
         assert(0);
     }
     free(points);
+}
+
+void test_index_ystripes_circle(void) {
+    struct tg_ring *ring = tg_circle_new_ix((struct tg_point) { -112, 33 }, 5, 
+        10000, TG_YSTRIPES);
+    assert(ring);
+    check_ystripes_circle(ring);
+    struct tg_ring *ring2 = tg_ring_copy(ring);
     tg_ring_free(ring);
+    check_ystripes_circle(ring2);
+    tg_ring_free(ring2);
 }
 
 void test_index_various(void) {
@@ -626,11 +680,62 @@ void test_index_chaos(void) {
 
 }
 
+void test_index_ystripes_top_edge() {
+    int npoints = 4 + 100 + 1; // +1 for closing point
+    struct tg_point *points = malloc(npoints * sizeof(struct tg_point));
+    assert(points);
+    
+    int idx = 0;
+    // Start with the basic square: bottom-left, bottom-right, top-right, top-left
+    points[idx++] = P(0.0, 0.0);  // bottom-left
+    points[idx++] = P(1.0, 0.0);  // bottom-right
+    points[idx++] = P(1.0, 1.0);  // top-right
+    points[idx++] = P(0.0, 1.0);  // top-left
+    
+    // Add 100 points along the left edge from (0, 1.0) down to (0, 0.0)
+    for (int i = 99; i >= 0; i--) {
+        double y = (double)i / 100.0;
+        points[idx++] = P(0.0, y);
+    }
+    
+    // Close the polygon
+    points[idx++] = P(0.0, 0.0);
+    assert(idx == npoints);
+    
+    // Create rings with different indexing
+    struct tg_ring *ring_default = tg_ring_new_ix(points, npoints, TG_DEFAULT);
+    struct tg_ring *ring_ystripes = tg_ring_new_ix(points, npoints, TG_YSTRIPES);
+    struct tg_poly *poly_default = (struct tg_poly*)ring_default;
+    struct tg_poly *poly_ystripes = (struct tg_poly*)ring_ystripes;
+    
+    // Test point on the top edge
+    struct tg_point point_top = P(0.5, 1.0);
+    assert(tg_poly_intersects_point(poly_default, point_top) == true);
+    assert(tg_poly_intersects_point(poly_ystripes, point_top) == true);
+    
+    // Test other edges for completeness
+    struct tg_point point_bottom = P(0.5, 0.0);
+    struct tg_point point_left = P(0.0, 0.5);
+    struct tg_point point_right = P(1.0, 0.5);
+    
+    assert(tg_poly_intersects_point(poly_default, point_bottom) == 
+           tg_poly_intersects_point(poly_ystripes, point_bottom));
+    assert(tg_poly_intersects_point(poly_default, point_left) == 
+           tg_poly_intersects_point(poly_ystripes, point_left));
+    assert(tg_poly_intersects_point(poly_default, point_right) == 
+           tg_poly_intersects_point(poly_ystripes, point_right));
+    
+    free(points);
+    tg_ring_free(ring_default);
+    tg_ring_free(ring_ystripes);
+}
+
 int main(int argc, char **argv) {
     do_test(test_index_pip_concave);
     do_test(test_index_pip_circle);
     do_test(test_index_segments);
     do_test(test_index_ystripes_circle);
+    do_test(test_index_ystripes_top_edge);
     do_test(test_index_svg);
     do_test(test_index_defaults);
     do_test(test_index_multi);

@@ -12,6 +12,20 @@ void __geom_geojson_match(int line, const struct tg_geom *geom, const char *jstr
         printf("line %d: expected '(null)', got '%s'\n", line, err);
         exit(1);
     }
+
+    if (geom) {
+        const char *j0 = tg_geom_extra_json(geom);
+        size_t jlen0 = 0;
+        size_t jlen1 = 0;
+        const char *j1 = tg_geom_extra_json2(geom, &jlen1);
+        assert(j0 == j1);
+        if (j0) {
+            jlen0 = strlen(j0);
+            assert(jlen0 == jlen1);
+        } else {
+            assert(jlen1 == 0);
+        }
+    }
     size_t len0 = strlen(jstr0);
     if (1) {
         size_t cap = 64;
@@ -544,7 +558,7 @@ void test_geojson_basic_syntax(void) {
     geom_geojson_match(
         gc_geom(tg_geom_new_multipoint_zm(
             (struct tg_point[]) { P(1,2),P(3,4) }, 0, 
-            (double[]) {}, 0
+            (double[]) {0}, 0
         )),
         "{\"type\":\"MultiPoint\",\"coordinates\":[]}");
     geom_geojson_match(
@@ -562,34 +576,34 @@ void test_geojson_basic_syntax(void) {
     geom_geojson_match(
         gc_geom(tg_geom_new_multipoint_zm(
             (struct tg_point[]) { P(1,2),P(3,4) }, 2, 
-            (double[]) {}, 0
+            (double[]) {0}, 0
         )),
         "{\"type\":\"MultiPoint\",\"coordinates\":[[1,2,0,0],[3,4,0,0]]}");
     geom_geojson_match(
         gc_geom(tg_geom_new_multipoint_zm(
             (struct tg_point[]) { P(1,2),P(3,4) }, 2, 
-            (double[]) {}, 0
+            (double[]) {0}, 0
         )),
         "{\"type\":\"MultiPoint\",\"coordinates\":[[1,2,0,0],[3,4,0,0]]}");
     
     geom_geojson_match(
         gc_geom(tg_geom_new_multipoint_z(
             (struct tg_point[]) { P(1,2),P(3,4) }, 2, 
-            (double[]) {}, 0
+            (double[]) {0}, 0
         )),
         "{\"type\":\"MultiPoint\",\"coordinates\":[[1,2,0],[3,4,0]]}");
 
     geom_geojson_match(
         gc_geom(tg_geom_new_multipoint_z(
             (struct tg_point[]) { P(1,2),P(3,4) }, 2, 
-            (double[]) {}, 0
+            (double[]) {0}, 0
         )),
         "{\"type\":\"MultiPoint\",\"coordinates\":[[1,2,0],[3,4,0]]}");
 
     geom_geojson_match(
         gc_geom(tg_geom_new_linestring_z(
             LINE(P(1,2),P(3,4),P(5,6)), 
-            (double[]) {}, 0
+            (double[]) {0}, 0
         )),
         "{\"type\":\"LineString\",\"coordinates\":[[1,2,0],[3,4,0],[5,6,0]]}");
 

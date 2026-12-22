@@ -17,6 +17,7 @@ $ ./relate <geom-a> <geom-b>
 GEOSContextHandle_t handle;
 
 static void geos_error(const char *message, void *userdata) {
+    (void)userdata;
     fprintf(stderr, "error: %s\n", message);
 }
 
@@ -91,12 +92,11 @@ GEOSGeometry *read_wkt(const char *wkt) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) {
+    if (argc < 3 || strlen(argv[1]) == 0 || strlen(argv[2]) == 0) {
         fprintf(stderr, "usage: relate <geom-a> <geom-b>\n");
         exit(1);
     }
     handle = GEOS_init_r();
-
     GEOSContext_setErrorMessageHandler_r(handle, geos_error, 0);
     bool ajson = isjson(argv[1]);
     bool bjson = isjson(argv[2]);
@@ -107,8 +107,8 @@ int main(int argc, char **argv) {
     char *ba = GEOSRelate_r(handle, b, a);
     if (!ab || !ba) abort();
 
-    int da = GEOSGeom_getDimensions(a);
-    int db = GEOSGeom_getDimensions(b);
+    int da = GEOSGeom_getDimensions_r(handle, a);
+    int db = GEOSGeom_getDimensions_r(handle, b);
 
     printf("{\n");
     printf("  \"geoms\": [\n");

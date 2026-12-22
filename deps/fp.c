@@ -2151,7 +2151,7 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
         // turn requires that the largest power of 2 that divides m10 + e10 is
         // greater than e2. If e2 is less than e10, then the result must be 
         // exact. Otherwise we use the existing multipleOfPowerOf2 function.
-        trailingZeros = e2 < e10 || (e2 - e10 < 32 && multipleOfPowerOf2_32(m10, 
+        trailingZeros = e2 < e10 || (e2 - e10 < 32 && multipleOfPowerOf2_32(m10,
             e2 - e10));
     } else {
         e2 = floor_log2_32(m10) + e10 - ceil_log2pow5(-e10) - 
@@ -2473,7 +2473,7 @@ static size_t fp_utoa(union fpoint fpoint, int bits, char fmt,
 ///
 /// Returns the number of characters, not including the null-terminator, needed
 /// to store the double into the C string buffer.
-/// If the returned length is greater than nbytes-1, then only a parital copy
+/// If the returned length is greater than nbytes-1, then only a partial copy
 /// occurred.
 /// 
 /// The format is one of 
@@ -2493,7 +2493,7 @@ FP_EXTERN size_t fp_dtoa(double d, char fmt, char dst[], size_t n) {
 ///
 /// Returns the number of characters, not including the null-terminator, needed
 /// to store the float into the C string buffer.
-/// If the returned length is greater than nbytes-1, then only a parital copy
+/// If the returned length is greater than nbytes-1, then only a partial copy
 /// occurred.
 /// 
 /// The format is one of 

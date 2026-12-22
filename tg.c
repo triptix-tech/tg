@@ -4,9 +4,6 @@
 // Use of this source code is governed by an MIT-style
 // license that can be found in the LICENSE file.
 
-#if _WIN32
-#define _USE_MATH_DEFINES
-#endif
 #include <math.h>
 #include <float.h>
 #include <stdarg.h>
@@ -33,6 +30,7 @@ Developer notes:
 - Do not edit a dependency directly in this file. Instead edit the file in
 the deps directory and then run deps/embed.sh to replace out its code in
 this file.
+- Limit line lengths to 80 columns. Use `grep -n '.\{81\}' tg.c` to help.
 
 *******************************************************************************/
 
@@ -74,7 +72,7 @@ enum tg_geom_type {
     TG_GEOMETRYCOLLECTION = 7, ///< GeometryCollection, collection of geometries
 };
 
-enum tg_index {
+enum tg_index { 
     TG_DEFAULT,  ///< default is TG_NATURAL or tg_env_set_default_index().
     TG_NONE,     ///< no indexing available, or disabled.
     TG_NATURAL,  ///< indexing with natural ring order, for rings/lines
@@ -124,6 +122,8 @@ TG_EXTERN int tg_geom_num_geometries(const struct tg_geom *geom);
 TG_EXTERN const struct tg_geom *tg_geom_geometry_at(const struct tg_geom *geom,
     int index);
 TG_EXTERN const char *tg_geom_extra_json(const struct tg_geom *geom);
+TG_EXTERN const char *tg_geom_extra_json2(const struct tg_geom *geom, 
+    size_t *jsonlen);
 TG_EXTERN bool tg_geom_is_empty(const struct tg_geom *geom);
 TG_EXTERN int tg_geom_dims(const struct tg_geom *geom);
 TG_EXTERN bool tg_geom_has_z(const struct tg_geom *geom);
@@ -181,11 +181,12 @@ TG_EXTERN struct tg_geom *tg_parse(const void *data, size_t len);
 TG_EXTERN struct tg_geom *tg_parse_ix(const void *data, size_t len,
     enum tg_index ix);
 TG_EXTERN const char *tg_geom_error(const struct tg_geom *geom);
+TG_EXTERN const char *tg_geom_json(const struct tg_geom *geom, size_t *jsonlen);
 TG_EXTERN int tg_geobin_fullrect(const uint8_t *geobin, size_t len,
     double min[4], double max[4]);
 TG_EXTERN struct tg_rect tg_geobin_rect(const uint8_t *geobin, size_t len);
 TG_EXTERN struct tg_point tg_geobin_point(const uint8_t *geobin, size_t len);
-TG_EXTERN size_t tg_geom_geojson(const struct tg_geom *geom, char *dst,
+TG_EXTERN size_t tg_geom_geojson(const struct tg_geom *geom, char *dst, 
     size_t n);
 TG_EXTERN size_t tg_geom_wkt(const struct tg_geom *geom, char *dst, size_t n);
 TG_EXTERN size_t tg_geom_wkb(const struct tg_geom *geom, uint8_t *dst,
@@ -280,8 +281,8 @@ TG_EXTERN int tg_ring_index_level_num_rects(const struct tg_ring *ring,
 TG_EXTERN struct tg_rect tg_ring_index_level_rect(const struct tg_ring *ring,
     int levelidx, int rectidx);
 TG_EXTERN bool tg_ring_nearest_segment(const struct tg_ring *ring,
-    double (*rect_dist)(struct tg_rect rect, int *more, void *udata),
-    double (*seg_dist)(struct tg_segment seg, int *more, void *udata),
+    double (*rect_dist)(struct tg_rect rect, int *more, void *udata), 
+    double (*seg_dist)(struct tg_segment seg, int *more, void *udata), 
     bool (*iter)(struct tg_segment seg, double dist, int index, void *udata),
     void *udata);
 TG_EXTERN void tg_ring_line_search(const struct tg_ring *a,
@@ -318,7 +319,7 @@ TG_EXTERN struct tg_rect tg_line_index_level_rect(const struct tg_line *line,
 TG_EXTERN bool tg_line_nearest_segment(const struct tg_line *line,
     double (*rect_dist)(struct tg_rect rect, int *more, void *udata),
     double (*seg_dist)(struct tg_segment seg, int *more, void *udata),
-    bool (*iter)(struct tg_segment seg, double dist, int index, void *udata),
+    bool (*iter)(struct tg_segment seg, double dist, int index, void *udata), 
     void *udata);
 TG_EXTERN void tg_line_line_search(const struct tg_line *a,
     const struct tg_line *b, bool (*iter)(struct tg_segment aseg, int aidx,
@@ -406,8 +407,6 @@ TG_EXTERN bool tg_segment_intersects_segment(struct tg_segment a,
 TG_EXTERN bool tg_poly_covers_xy(const struct tg_poly *a, double x, double y);
 TG_EXTERN bool tg_poly_touches_line(const struct tg_poly *a,
     const struct tg_line *b);
-TG_EXTERN bool tg_poly_coveredby_poly(const struct tg_poly *a,
-    const struct tg_poly *b);
 TG_EXTERN bool tg_poly_covers_point(const struct tg_poly *a, struct tg_point b);
 TG_EXTERN bool tg_poly_covers_rect(const struct tg_poly *a, struct tg_rect b);
 TG_EXTERN bool tg_poly_covers_line(const struct tg_poly *a,
@@ -544,56 +543,64 @@ enum flags {
     IS_UNLOCATED   = 1<<7,  // GeoJSON. 'Feature' with 'geometry'=null
 };
 
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+#ifndef __STDC_NO_ATOMICS__
+#define HAS_ATOMICS
+#endif
+#endif
+
+#ifndef HAS_ATOMICS 
+#error <stdatomic.h> is not available. \
+Explicitly provide TG_NOATOMIC if you intend to use TG without atomics.
+#endif
+
 // Optionally use non-atomic reference counting when TG_NOATOMICS is defined.
-#ifdef TG_NOATOMICS
+#if defined(TG_NOATOMICS)
 
 typedef int rc_t;
 static void rc_init(rc_t *rc) {
     *rc = 0;
 }
 static void rc_retain(rc_t *rc) {
-    *rc++;
+    (*rc)++;
 }
 static bool rc_release(rc_t *rc) {
-    *rc--;
-    return *rc == 1;
+    return (*rc)-- == 1;
 }
 
 #else
-#ifdef _WIN32
-#include "./msvc-compat/stdatomic.h"
-#else
-#include <stdatomic.h>
-#endif
 
-/*
-The relaxed/release/acquire pattern is based on:
-http://boost.org/doc/libs/1_87_0/libs/atomic/doc/html/atomic/usage_examples.html
-*/
+#include <stdatomic.h>
+
+#ifdef _MSC_VER
+/* MSVC atomics memory ordering may not be complete. Use default (seq_cst) */
+#ifndef atomic_fetch_add_explicit
+#define atomic_fetch_add_explicit(a,b,c) atomic_fetch_add(a,b)
+#endif
+#ifndef atomic_fetch_sub_explicit
+#define atomic_fetch_sub_explicit(a,b,c) atomic_fetch_sub(a,b)
+#endif
+#endif 
 
 typedef atomic_int rc_t;
 static void rc_init(rc_t *rc) {
     atomic_init(rc, 0);
 }
 static void rc_retain(rc_t *rc) {
-    atomic_fetch_add_explicit(rc, 1, __ATOMIC_RELAXED);
+    (void)atomic_fetch_add_explicit(rc, 1, memory_order_relaxed);
 }
 static bool rc_release(rc_t *rc) {
-    if (atomic_fetch_sub_explicit(rc, 1, __ATOMIC_RELEASE) == 1) {
-        atomic_thread_fence(__ATOMIC_ACQUIRE);
-        return true;
-    }
-    return false;
+    return atomic_fetch_sub_explicit(rc, 1, memory_order_acq_rel) == 1;
 }
 
 #endif
 
 struct head { 
-    rc_t rc;
-    bool noheap;
-    enum base base:4;
-    enum tg_geom_type type:4;
-    enum flags flags:8;
+    rc_t rc;        // 4-byte atomic reference counter
+    uint8_t noheap; // bool
+    uint8_t base;   // enum base
+    uint8_t type;   // enum tg_geom_type
+    uint8_t flags;  // enum flags
 };
 
 /// A ring is series of tg_segment which creates a shape that does not
@@ -621,10 +628,11 @@ struct head {
 /// @see PolyFuncs
 struct tg_ring {
     struct head head;
+    size_t allocsize;
+    double area;
     bool closed;
     bool clockwise;
     bool convex;
-    double area;
     int npoints;
     int nsegs;
     struct tg_rect rect;
@@ -694,7 +702,7 @@ struct multi {
 /// LineString, Polygon, MultiPoint, MultiLineString, MultiPolygon, or 
 /// GeometryCollection. 
 /// 
-/// For geometries that are derived from GeoJSON, they may have addtional 
+/// For geometries that are derived from GeoJSON, they may have additional 
 /// attributes such as being a Feature or a FeatureCollection; or include
 /// extra json fields.
 ///
@@ -740,7 +748,7 @@ struct tg_geom {
             double m;
         };
         struct {  // !TG_POINT
-            double *coords; // extra dimensinal coordinates
+            double *coords; // extra dimensional coordinates
             int ncoords;
         };
     };
@@ -748,6 +756,7 @@ struct tg_geom {
         char *xjson; // extra json fields, such as "id", "properties", etc.
         char *error; // an error message, when flag IS_ERROR
     };
+    size_t msglen; // length of xjson or error (excluding null-terminator)
 };
 
 struct boxed_point {
@@ -761,73 +770,6 @@ struct boxed_point {
 }
 
 static_assert(sizeof(int) == 4 || sizeof(int) == 8,  "invalid int size");
-
-// private methods
-bool tg_ring_empty(const struct tg_ring *ring);
-bool tg_line_empty(const struct tg_line *line);
-bool tg_poly_empty(const struct tg_poly *poly);
-void tg_rect_search(struct tg_rect rect, struct tg_rect target,
-    bool(*iter)(struct tg_segment seg, int index, void *udata),
-    void *udata);
-void tg_ring_search(const struct tg_ring *ring, struct tg_rect rect,
-    bool(*iter)(struct tg_segment seg, int index, void *udata),
-    void *udata);
-void tg_line_search(const struct tg_line *ring, struct tg_rect rect,
-    bool(*iter)(struct tg_segment seg, int index, void *udata),
-    void *udata);
-void tg_geom_foreach(const struct tg_geom *geom,
-    bool(*iter)(const struct tg_geom *geom, void *udata), void *udata);
-double tg_ring_polsby_popper_score(const struct tg_ring *ring);
-double tg_line_polsby_popper_score(const struct tg_line *line);
-int tg_rect_num_points(struct tg_rect rect);
-struct tg_point tg_rect_point_at(struct tg_rect rect, int index);
-int tg_rect_num_segments(struct tg_rect rect);
-struct tg_segment tg_rect_segment_at(struct tg_rect rect, int index);
-int tg_geom_de9im_dims(const struct tg_geom *geom);
-bool tg_point_covers_point(struct tg_point a, struct tg_point b);
-bool tg_point_covers_rect(struct tg_point a, struct tg_rect b);
-bool tg_point_covers_line(struct tg_point a, const struct tg_line *b);
-bool tg_point_covers_poly(struct tg_point a, const struct tg_poly *b);
-bool tg_geom_covers_point(const struct tg_geom *a, struct tg_point b);
-bool tg_geom_covers_xy(const struct tg_geom *a, double x, double y);
-bool tg_segment_covers_segment(struct tg_segment a, struct tg_segment b);
-bool tg_segment_covers_point(struct tg_segment a, struct tg_point b);
-bool tg_segment_covers_rect(struct tg_segment a, struct tg_rect b);
-bool tg_rect_covers_point(struct tg_rect a, struct tg_point b);
-bool tg_rect_covers_xy(struct tg_rect a, double x, double y);
-bool tg_rect_covers_rect(struct tg_rect a, struct tg_rect b);
-bool tg_rect_covers_line(struct tg_rect a, const struct tg_line *b);
-bool tg_rect_covers_poly(struct tg_rect a, const struct tg_poly *b);
-bool tg_line_covers_point(const struct tg_line *a, struct tg_point b);
-bool tg_line_covers_rect(const struct tg_line *a, struct tg_rect b);
-bool tg_line_covers_line(const struct tg_line *a, const struct tg_line *b);
-bool tg_line_covers_poly(const struct tg_line *a, const struct tg_poly *b);
-bool tg_line_intersects_point(const struct tg_line *a, struct tg_point b);
-bool tg_line_intersects_rect(const struct tg_line *a, struct tg_rect b);
-bool tg_line_intersects_line(const struct tg_line *a, const struct tg_line *b);
-bool tg_line_intersects_poly(const struct tg_line *a, const struct tg_poly *b);
-bool tg_point_intersects_point(struct tg_point a, struct tg_point b);
-bool tg_point_intersects_rect(struct tg_point a, struct tg_rect b);
-bool tg_point_intersects_line(struct tg_point a, const struct tg_line *b);
-bool tg_point_intersects_poly(struct tg_point a, const struct tg_poly *b);
-bool tg_rect_intersects_rect(struct tg_rect a, struct tg_rect b);
-bool tg_rect_intersects_line(struct tg_rect a, const struct tg_line *b);
-bool tg_rect_intersects_poly(struct tg_rect a, const struct tg_poly *b);
-bool tg_segment_intersects_segment(struct tg_segment a, struct tg_segment b);
-bool tg_poly_covers_xy(const struct tg_poly *a, double x, double y);
-bool tg_poly_touches_line(const struct tg_poly *a, const struct tg_line *b);
-bool tg_poly_coveredby_poly(const struct tg_poly *a, const struct tg_poly *b);
-bool tg_poly_covers_point(const struct tg_poly *a, struct tg_point b);
-bool tg_poly_covers_rect(const struct tg_poly *a, struct tg_rect b);
-bool tg_poly_covers_line(const struct tg_poly *a, const struct tg_line *b);
-bool tg_poly_covers_poly(const struct tg_poly *a, const struct tg_poly *b);
-bool tg_poly_intersects_point(const struct tg_poly *a, struct tg_point b);
-bool tg_poly_intersects_rect(const struct tg_poly *a, struct tg_rect b);
-bool tg_poly_intersects_line(const struct tg_poly *a, const struct tg_line *b);
-bool tg_poly_intersects_poly(const struct tg_poly *a, const struct tg_poly *b);
-bool tg_geom_intersects_point(const struct tg_geom *a, struct tg_point b);
-
-// static_assert(sizeof(int) == 4 || sizeof(int) == 8,  "invalid int size");
 
 // Function attribute for noinline.
 #if defined(__GNUC__)
@@ -1000,7 +942,7 @@ static int default_index_spread = 16;
 static bool print_fixed_floats = false;
 
 /// Set the floating point printing to be fixed size.
-/// By default floating points are printed using their smallest textual
+/// By default floating points are printed using their smallest textual 
 /// representation. Such as 800000 is converted to "8e5". This is ideal when
 /// both accuracy and size are desired. But there may be times when only
 /// fixed epresentations are wanted, in that case set this param to true.
@@ -1026,11 +968,25 @@ void tg_env_set_allocator(
 }
 
 void *tg_malloc(size_t nbytes) {
-    return (_malloc?_malloc:malloc)(nbytes);
+    void *ptr = (_malloc?_malloc:malloc)(nbytes);
+#ifdef TG_ABORTNOMEM
+    if (!ptr) {
+        fprintf(stderr, "Out of memory\n");
+        abort();
+    }
+#endif
+    return ptr;
 }
 
 void *tg_realloc(void *ptr, size_t nbytes) {
-    return (_realloc?_realloc:realloc)(ptr, nbytes);
+    ptr = (_realloc?_realloc:realloc)(ptr, nbytes);
+#ifdef TG_ABORTNOMEM
+    if (!ptr) {
+        fprintf(stderr, "Out of memory\n");
+        abort();
+    }
+#endif
+    return ptr;
 }
 
 void tg_free(void *ptr) {
@@ -1100,7 +1056,7 @@ enum tg_index tg_index_with_spread(enum tg_index ix, int spread) {
         spread = spread < 2 ? 2 : spread > 4096 ? 4096 : spread;
         spread--; // ensure range 1-4095 (but will actually be 2-4096)
     }
-    return (enum tg_index) ((ix & 0xF) | (spread << 4));
+    return (ix & 0xF) | (spread << 4);
 }
 
 enum tg_index tg_index_extract_spread(enum tg_index ix, int *spread) {
@@ -1114,7 +1070,7 @@ enum tg_index tg_index_extract_spread(enum tg_index ix, int *spread) {
     if (spread) {
         *spread = ixspread;
     }
-    return (enum tg_index) (ix & 0xF);
+    return ix & 0xF;
 }
 
 ////////////////////
@@ -1497,15 +1453,6 @@ bool tg_segment_covers_rect(struct tg_segment seg, struct tg_rect rect) {
            tg_segment_covers_point(seg, rect.max);
 }
 
-//////////////////
-// ystripes
-//////////////////
-
-struct ystripe {
-    int count;
-    int *indexes;
-};
-
 struct tg_buf {
     uint8_t *data;
     size_t len, cap;
@@ -1525,7 +1472,7 @@ static bool tg_buf_ensure(struct tg_buf *buf, size_t len) {
     return true;
 }
 
-// tg_buf_append_byte append byte to buffer.
+// tg_buf_append_byte append byte to buffer. 
 // The buf->len should be greater than before, otherwise out of memory.
 static bool tg_buf_append_byte(struct tg_buf *buf, uint8_t b) {
     if (!tg_buf_ensure(buf, 1)) return false;
@@ -1738,6 +1685,15 @@ static size_t calc_index_size(int ixspread, int nsegs, int *nlevelsout) {
     return size;
 }
 
+//////////////////
+// ystripes
+//////////////////
+
+struct ystripe {
+    int count;
+    int *indexes;
+};
+
 struct ystripes {
     size_t memsz;
     int nstripes;
@@ -1769,8 +1725,8 @@ static bool process_ystripes(struct tg_ring *ring) {
         double ymax = fmax0(ring->points[i].y, ring->points[i+1].y);
         int min = (ymin - ring->rect.min.y) / height * (double)nstripes;
         int max = (ymax - ring->rect.min.y) / height * (double)nstripes;
-        min = fmax0(min, 0);
         max = fmin0(max, nstripes-1);
+        min = fmin0(fmax0(min, 0), max);
         for (int j = min; j <= max; j++) {
             ycounts[j]++;
             nmap++;
@@ -1781,6 +1737,8 @@ static bool process_ystripes(struct tg_ring *ring) {
     tsize += nstripes*sizeof(struct ystripe);
     size_t mark = tsize;
     tsize += nmap*sizeof(int);
+    tsize = aligned_size(tsize);
+
     struct ystripes *ystripes = tg_malloc(tsize);
     if (!ystripes) {
         tg_free(ycounts);
@@ -1802,8 +1760,8 @@ static bool process_ystripes(struct tg_ring *ring) {
         double ymax = fmax0(ring->points[i].y, ring->points[i+1].y);
         int min = (ymin - ring->rect.min.y) / height * (double)nstripes;
         int max = (ymax - ring->rect.min.y) / height * (double)nstripes;
-        min = fmax0(min, 0);
         max = fmin0(max, nstripes-1);
+        min = fmin0(fmax0(min, 0), max);
         for (int j = min; j <= max; j++) {
             struct ystripe *stripe = &ystripes->stripes[j];
             stripe->indexes[stripe->count++] = i;
@@ -1895,17 +1853,6 @@ static void rect_to_ring(struct tg_rect rect, struct tg_ring *ring) {
     for (int i = 0; i < 5; i++) {
         ring->points[i] = tg_rect_point_at(rect, i);
     }
-}
-
-static void segment_to_ring(struct tg_segment seg, struct tg_ring *ring) {
-    memset(ring, 0, sizeof(struct tg_ring));
-    ring->rect = tg_segment_rect(seg);
-    ring->closed = false;
-    ring->convex = true;
-    ring->npoints = 2;
-    ring->nsegs = 1;
-    ring->points[0] = seg.a;
-    ring->points[1] = seg.b;
 }
 
 void tg_rect_search(const struct tg_rect rect, struct tg_rect target, 
@@ -2075,7 +2022,7 @@ static struct tg_rect process_points(const struct tg_point *points,
     // - Wrapped is the remaining loop steps, up to three.
     //
     // Finally, there is a Convex and Concave section.
-    // - Convex is the initial state. Each step will do some calcuations until
+    // - Convex is the initial state. Each step will do some calculations until
     //   it is determined if the ring is concave. Once it's known to be concave
     //   the code jumps to the Concave section.
     // - Concave section is just like the Convex section, but there is no
@@ -2171,7 +2118,7 @@ lconcave:
     return rect;
 }
 
-static int num_segments(const struct tg_point *points, int npoints, bool closed) 
+static int num_segments(const struct tg_point *points, int npoints, bool closed)
 {
     if (closed) {
         if (npoints < 3) return 0;
@@ -2260,6 +2207,7 @@ static struct tg_ring *series_new(const struct tg_point *points, int npoints,
     memset(ring, 0, sizeof(struct tg_ring));
     rc_init(&ring->head.rc);
     rc_retain(&ring->head.rc);
+    ring->allocsize = size+ixsize;
     ring->closed = closed;
     ring->npoints = npoints;
     ring->nsegs = nsegs;
@@ -2351,7 +2299,9 @@ struct tg_ring *tg_ring_new_ix(const struct tg_point *points, int npoints,
 /// @param ring Input ring
 /// @see RingFuncs
 void tg_ring_free(struct tg_ring *ring) {
-    if (!ring || ring->head.noheap || !rc_release(&ring->head.rc)) return;
+    if (!ring || ring->head.noheap || !rc_release(&ring->head.rc)) {
+        return;
+    }
     if (ring->ystripes) tg_free(ring->ystripes);
     tg_free(ring);
 }
@@ -2388,7 +2338,7 @@ struct tg_ring *tg_ring_clone(const struct tg_ring *ring) {
 /// @see RingFuncs
 size_t tg_ring_memsize(const struct tg_ring *ring) {
     if (!ring) return 0;
-    size_t size = ring_alloc_size(ring);
+    size_t size = ring->allocsize ? ring->allocsize : ring_alloc_size(ring);
     if (ring->ystripes) {
         size += ring->ystripes->memsz;
     }
@@ -2407,7 +2357,7 @@ int tg_ring_num_points(const struct tg_ring *ring) {
 
 /// Returns the minimum bounding rectangle of a rect.
 /// @param ring Input ring
-/// @returns Minimum bounding retangle
+/// @returns Minimum bounding rectangle
 /// @see RingFuncs
 struct tg_rect tg_ring_rect(const struct tg_ring *ring) {
     if (!ring) return (struct tg_rect){ 0 };
@@ -2639,7 +2589,7 @@ static bool ring_ring_ix(const struct tg_ring *a, int alvl, int aidx,
 }
 
 /// Iterates over all segments in ring A that intersect with segments in ring B.
-/// @note This efficently uses the indexes of each geometry, if available.
+/// @note This efficiently uses the indexes of each geometry, if available.
 /// @see RingFuncs
 void tg_ring_ring_search(const struct tg_ring *a, const struct tg_ring *b, 
     bool (*iter)(struct tg_segment aseg, int aidx, struct tg_segment bseg, 
@@ -2692,7 +2642,7 @@ void tg_ring_ring_search(const struct tg_ring *a, const struct tg_ring *b,
 }
 
 /// Iterates over all segments in line A that intersect with segments in line B.
-/// @note This efficently uses the indexes of each geometry, if available.
+/// @note This efficiently uses the indexes of each geometry, if available.
 /// @see LineFuncs
 void tg_line_line_search(const struct tg_line *a, const struct tg_line *b, 
     bool (*iter)(struct tg_segment aseg, int aidx, struct tg_segment bseg, 
@@ -2703,7 +2653,7 @@ void tg_line_line_search(const struct tg_line *a, const struct tg_line *b,
 }
 
 /// Iterates over all segments in ring A that intersect with segments in line B.
-/// @note This efficently uses the indexes of each geometry, if available.
+/// @note This efficiently uses the indexes of each geometry, if available.
 /// @see RingFuncs
 void tg_ring_line_search(const struct tg_ring *a, const struct tg_line *b, 
     bool (*iter)(struct tg_segment aseg, int aidx, struct tg_segment bseg, 
@@ -3083,16 +3033,45 @@ bool tg_ring_contains_segment(const struct tg_ring *ring,
 }
 
 struct intersegiterctx {
+    const struct tg_ring *ring;
     struct tg_segment seg;
     int count;
     bool allow_on_edge;
     bool seg_a_on;
     bool seg_b_on;
+    bool has_intersection;
+    double intersection_t;
     // bool yes;
 };
 
+static bool ring_vertex_is_convex_tangent(const struct tg_ring *ring,
+    int index, struct tg_segment seg)
+{
+    // A line through a convex vertex is tangent when both incident ring
+    // edges stay on the same side of the line. A reflex vertex or incident
+    // edges on opposite sides expose polygon interior to the line.
+    int nsegs = ring->nsegs;
+    struct tg_point prev = ring->points[(index+nsegs-1)%nsegs];
+    struct tg_point vertex = ring->points[index];
+    struct tg_point next = ring->points[(index+1)%nsegs];
+    double in_x = vertex.x-prev.x;
+    double in_y = vertex.y-prev.y;
+    double out_x = next.x-vertex.x;
+    double out_y = next.y-vertex.y;
+    double turn = in_x*out_y-in_y*out_x;
+    bool convex = ring->clockwise ? turn < 0 : turn > 0;
+    if (!convex) {
+        return false;
+    }
+    double seg_x = seg.b.x-seg.a.x;
+    double seg_y = seg.b.y-seg.a.y;
+    double prev_side = seg_x*(prev.y-vertex.y)-seg_y*(prev.x-vertex.x);
+    double next_side = seg_x*(next.y-vertex.y)-seg_y*(next.x-vertex.x);
+    return (prev_side <= 0 && next_side <= 0) ||
+           (prev_side >= 0 && next_side >= 0);
+}
+
 static bool intersegiter(struct tg_segment seg, int index, void *udata) {
-    (void)index;
     struct intersegiterctx *ctx = udata;
 
     if (!tg_segment_intersects_segment(ctx->seg, seg)) {
@@ -3116,6 +3095,7 @@ static bool intersegiter(struct tg_segment seg, int index, void *udata) {
     if (ccol && dcol) {
         // lines are parallel.
         ctx->count = 0;
+        ctx->has_intersection = false;
     } else if (!ccol || !dcol) {
         if (!ctx->seg_a_on) {
             if (pteq(a, c) || pteq(a, d)) {
@@ -3129,6 +3109,22 @@ static bool intersegiter(struct tg_segment seg, int index, void *udata) {
                 return true;
             }
         }
+        if (ccol || dcol) {
+            int vertex = ccol ? index : (index+1)%ctx->ring->nsegs;
+            if (ring_vertex_is_convex_tangent(ctx->ring, vertex, ctx->seg)) {
+                return true;
+            }
+        }
+        double rx = b.x-a.x;
+        double ry = b.y-a.y;
+        double sx = d.x-c.x;
+        double sy = d.y-c.y;
+        double t = ((c.x-a.x)*sy-(c.y-a.y)*sx) / (rx*sy-ry*sx);
+        if (ctx->has_intersection && t == ctx->intersection_t) {
+            return true;
+        }
+        ctx->has_intersection = true;
+        ctx->intersection_t = t;
         ctx->count++;
     }
     return ctx->count < 2;
@@ -3151,6 +3147,7 @@ bool tg_ring_intersects_segment(const struct tg_ring *ring,
     // are on the outside and are passing over segments. If the segment passes
     // over at least two ring segments then it's intersecting.
     struct intersegiterctx ctx = { 
+        .ring = ring,
         .seg = seg,
         .allow_on_edge = allow_on_edge,
     };
@@ -3671,10 +3668,8 @@ bool tg_line_covers_poly(const struct tg_line *line,
     struct tg_rect rect = tg_poly_rect(poly);
     if (rect.min.x != rect.max.x && rect.min.y != rect.max.y) return false;
     
-    // polygon can fit in a straight (vertial or horizontal) line
-    struct tg_segment seg = { rect.min, rect.max };
+    // polygon can fit in a straight (vertical or horizontal) line
     struct tg_ring *other = stack_ring();
-    segment_to_ring(seg, other);
     rect_to_ring(rect, other);
     return tg_line_covers_line(line, (struct tg_line*)(other));
 }
@@ -4052,7 +4047,12 @@ bool tg_poly_contains_line(const struct tg_poly *a, const struct tg_line *b) {
     }
     int nholes = tg_poly_num_holes(a);
     for (int i = 0; i < nholes; i++) {
-        if (tg_ring_intersects_line(tg_poly_hole_at(a, i), b, false)) {
+        const struct tg_ring *hole = tg_poly_hole_at(a, i);
+        // A line wholly on a hole boundary is covered, but has no interior
+        // inside the polygon and therefore is not contained.
+        if (tg_ring_intersects_line(hole, b, false) ||
+            tg_ring_contains_line(hole, b, true, false))
+        {
             return false;
         }
     }
@@ -4115,10 +4115,13 @@ bool tg_poly_covers_poly(const struct tg_poly *a, const struct tg_poly *b) {
     if (!tg_ring_contains_ring(a_exterior, b_exterior, true)) {
         return false;
     }
-    // 2) ring cannot intersect poly holes
+    // 2) The other exterior cannot enter a hole or lie entirely on its
+    // boundary. The latter does not count as an interior ring intersection.
     bool covers = true;
     for (int i = 0; i < a_nholes; i++) {
-        if (tg_ring_intersects_ring(a_holes[i], b_exterior, false)) {
+        if (tg_ring_intersects_ring(a_holes[i], b_exterior, false) ||
+            tg_ring_contains_ring(a_holes[i], b_exterior, true))
+        {
             covers = false;
             // 3) unless the poly hole is contain inside of a other hole
             for (int j = 0; j < b_nholes; j++) {
@@ -4181,40 +4184,45 @@ bool tg_poly_intersects_poly(const struct tg_poly *poly,
     return true;
 }
 
+static bool ring_line_boundary_intersects_iter(struct tg_segment aseg,
+    int aidx, struct tg_segment bseg, int bidx, void *udata)
+{
+    (void)aseg;
+    (void)aidx;
+    (void)bseg;
+    (void)bidx;
+    *(bool *)udata = true;
+    return false;
+}
+
+static bool ring_line_boundary_intersects(const struct tg_ring *ring,
+    const struct tg_line *line)
+{
+    bool intersects = false;
+    tg_ring_line_search(ring, line, ring_line_boundary_intersects_iter,
+        &intersects);
+    return intersects;
+}
+
 bool tg_poly_touches_line(const struct tg_poly *a, const struct tg_line *b) {
     if (!tg_rect_intersects_rect(tg_poly_rect(a), tg_line_rect(b))) {
         return false;
     }
 
     // Check if the line is inside any of the polygon holes
-    int npoints = tg_line_num_points(b);
     int nholes = tg_poly_num_holes(a);
     for (int i = 0; i < nholes; i++) {
         const struct tg_ring *hole = tg_poly_hole_at(a, i);
         if (tg_ring_contains_line(hole, b, true, false)) {
-            // Yes, now check if any of the points touch the hole boundary.
-            for (int j = 0; j < npoints; j++) {
-                struct tg_point point = tg_line_point_at(b, j);
-                if (tg_line_covers_point((struct tg_line*)hole, point)) {
-                    return true;
-                }
-            }
-            return false;
+            // Yes, now check if the line touches the hole boundary.
+            return ring_line_boundary_intersects(hole, b);
         }
     }
 
-    // Check if at least one line point touches the polygon exterior.
+    // Check if the line touches the polygon exterior. The intersection may
+    // fall in the interior of a line segment rather than on a line point.
     const struct tg_ring *ring = tg_poly_exterior(a);
-    bool touches = false;
-    for (int i = 0; i < npoints; i++) {
-        struct tg_point point = tg_line_point_at(b, i);
-        // Cast the exterior ring to a polygon to avoid holes.
-        if (tg_poly_touches_point((struct tg_poly*)ring, point)) {
-            touches = true;
-            break;
-        }
-    }
-    if (!touches) {
+    if (!ring_line_boundary_intersects(ring, b)) {
         return false;
     }
     int nsegs = tg_line_num_segments(b);
@@ -4344,7 +4352,7 @@ size_t tg_poly_memsize(const struct tg_poly *poly) {
     if (poly->exterior) {
         size += tg_ring_memsize(poly->exterior);
     }
-    size += poly->nholes*sizeof(struct tg_ring);
+    size += poly->nholes*sizeof(struct tg_ring*);
     for (int i = 0; i < poly->nholes; i++) {
         size += tg_ring_memsize(poly->holes[i]);
     }
@@ -4369,7 +4377,7 @@ static struct tg_geom *geom_new(enum tg_geom_type type) {
 static struct tg_geom *geom_new_empty(enum tg_geom_type type) {
     struct tg_geom *geom = geom_new(type);
     if (!geom) return NULL;
-    geom->head.flags = IS_EMPTY;
+    geom->head.flags |= IS_EMPTY;
     return geom;
 }
 
@@ -4392,7 +4400,9 @@ struct tg_geom *tg_geom_new_point(struct tg_point point) {
 }
 
 static void boxed_point_free(struct boxed_point *point) {
-    if (point->head.noheap || !rc_release(&point->head.rc)) return;
+    if (point->head.noheap || !rc_release(&point->head.rc)) {
+        return;
+    }
     tg_free(point);
 }
 
@@ -4405,7 +4415,7 @@ static void boxed_point_free(struct boxed_point *point) {
 struct tg_geom *tg_geom_new_point_z(struct tg_point point, double z) {
     struct tg_geom *geom = geom_new(TG_POINT);
     if (!geom) return NULL;
-    geom->head.flags = HAS_Z;
+    geom->head.flags |= HAS_Z;
     geom->point = point;
     geom->z = z;
     return geom;
@@ -4420,7 +4430,7 @@ struct tg_geom *tg_geom_new_point_z(struct tg_point point, double z) {
 struct tg_geom *tg_geom_new_point_m(struct tg_point point, double m) {
     struct tg_geom *geom = geom_new(TG_POINT);
     if (!geom) return NULL;
-    geom->head.flags = HAS_M;
+    geom->head.flags |= HAS_M;
     geom->point = point;
     geom->m = m;
     return geom;
@@ -4437,7 +4447,7 @@ struct tg_geom *tg_geom_new_point_zm(struct tg_point point, double z, double m)
 {
     struct tg_geom *geom = geom_new(TG_POINT);
     if (!geom) return NULL;
-    geom->head.flags = HAS_Z | HAS_M;
+    geom->head.flags |= HAS_Z | HAS_M;
     geom->point = point;
     geom->z = z;
     geom->m = m;
@@ -4843,7 +4853,7 @@ static struct tg_geom *fill_extra_coords(struct tg_geom *geom,
 {
     ncoords = ncoords < 0 ? 0 : ncoords;
     // if (!geom) return NULL; // already checked
-    geom->head.flags = flags;
+    geom->head.flags |= flags;
     geom->ncoords = ncoords;
     if (ncoords == 0) {
         geom->coords = NULL;
@@ -5151,7 +5161,9 @@ struct tg_geom *tg_geom_clone(const struct tg_geom *geom) {
 }
 
 static void geom_free(struct tg_geom *geom) {
-    if (geom->head.noheap || !rc_release(&geom->head.rc)) return;
+    if (geom->head.noheap || !rc_release(&geom->head.rc)) {
+        return;
+    }
     switch (geom->head.type) {
     case TG_POINT:
         break;
@@ -5268,7 +5280,7 @@ static struct tg_rect geom_rect(const struct tg_geom *geom) {
 
 /// Returns the minimum bounding rectangle of a geometry.
 /// @param geom Input geometry
-/// @return Minumum bounding rectangle
+/// @return Minimum bounding rectangle
 /// @see tg_rect
 /// @see GeometryAccessors
 struct tg_rect tg_geom_rect(const struct tg_geom *geom) {
@@ -5346,7 +5358,7 @@ static size_t geom_memsize(const struct tg_geom *geom) {
     }
     if (geom->xjson) {
         // geom->error shares the same memory stored as a C string.
-        size += strlen(geom->xjson)+1;
+        size += geom->msglen+1;
     }
     return size;
 }
@@ -5931,12 +5943,18 @@ static bool poly_covers_base_geom(struct tg_poly *poly,
         case TG_MULTIPOLYGON:
         case TG_GEOMETRYCOLLECTION: 
             if (!geom->multi || geom->multi->ngeoms == 0) return false;
+            int empty_count = 0;
             for (int i = 0; i < geom->multi->ngeoms; i++) {
+                if ((geom->multi->geoms[i]->head.flags&IS_EMPTY) == IS_EMPTY) {
+                    ++empty_count;
+                    continue;
+                }
+                
                 if (!poly_covers_geom(poly, geom->multi->geoms[i])) {
                     return false;
                 }
             }
-            return true;
+            return empty_count != geom->multi->ngeoms;
         }
     }
     return false;
@@ -6116,12 +6134,18 @@ static bool poly_contains_base_geom(struct tg_poly *poly,
         case TG_GEOMETRYCOLLECTION: {
             bool contains = false;
             if (geom->multi && geom->multi->ngeoms > 0) {
-                contains = true;
                 for (int i = 0; i < geom->multi->ngeoms; i++) {
-                    if (!poly_contains_geom(poly, geom->multi->geoms[i])) {
+                    if ((geom->multi->geoms[i]->head.flags&IS_EMPTY) == IS_EMPTY) {
+                        continue;
+                    }
+
+                    if (!poly_covers_geom(poly, geom->multi->geoms[i])) {
                         contains = false;
                         break;
                     }
+
+                    // Require at least one interior intersection
+                    contains = contains || poly_contains_geom(poly, geom->multi->geoms[i]);
                 }
             }
             return contains;
@@ -6243,16 +6267,29 @@ static bool point_contains_base_geom(struct tg_point point,
 
 struct geom_contains_iter_ctx {
     const struct tg_geom *geom;
+    int min_dim;
+    int max_cover_dim;
+    int max_contains_dim;
     bool result;
 };
 
 
 static bool geom_contains_iter0(const struct tg_geom *geom, void *udata) {
     struct geom_contains_iter_ctx *ctx = udata;
-    if (tg_geom_contains(geom, ctx->geom)) {
-        // found a child object that contains geom, end inner loop
-        ctx->result = true;
-        return false;
+    if (!tg_geom_is_empty(geom)) {
+        int dim = tg_geom_de9im_dims(geom);
+        if (tg_geom_contains(geom, ctx->geom)) {
+            if (dim > ctx->max_contains_dim) {
+                ctx->max_contains_dim = dim;
+            }
+            if (dim > ctx->max_cover_dim) {
+                ctx->max_cover_dim = dim;
+            }
+        } else if (tg_geom_covers(geom, ctx->geom) &&
+            dim > ctx->max_cover_dim)
+        {
+            ctx->max_cover_dim = dim;
+        }
     }
     return true;
 }
@@ -6260,18 +6297,101 @@ static bool geom_contains_iter0(const struct tg_geom *geom, void *udata) {
 static bool geom_contains_iter(const struct tg_geom *geom, void *udata) {
     struct geom_contains_iter_ctx *ctx = udata;
     // skip empty geometries
-    if (!tg_geom_is_empty(geom)) {
-        struct geom_contains_iter_ctx ctx0 = { .geom = geom };
+    if (!tg_geom_is_empty(geom) &&
+        tg_geom_de9im_dims(geom) >= ctx->min_dim)
+    {
+        struct geom_contains_iter_ctx ctx0 = {
+            .geom = geom,
+            .max_cover_dim = -1,
+            .max_contains_dim = -1,
+        };
         tg_geom_foreach(ctx->geom, geom_contains_iter0, &ctx0);
-        if (!ctx0.result) {
-            // unmark and quit the loop
-            ctx->result = false;
+        if (ctx0.max_contains_dim >= 0 &&
+            ctx0.max_contains_dim == ctx0.max_cover_dim)
+        {
+            // At least one highest-dimension child of 'other' intersects the
+            // interior of 'geom'. Coverage is checked before this iteration.
+            ctx->result = true;
             return false;
         }
-        // mark that at least one geom is contained
-        ctx->result = true;
     }
     return true;
+}
+
+static bool multilinestring_contains_point(const struct tg_geom *geom,
+    struct tg_point point);
+
+struct multilinestring_contains_multipoint_ctx {
+    const struct tg_geom *multiline;
+    bool contains;
+};
+
+static bool multilinestring_contains_multipoint_iter(
+    const struct tg_geom *point, void *udata)
+{
+    struct multilinestring_contains_multipoint_ctx *ctx = udata;
+    if (multilinestring_contains_point(ctx->multiline,
+        tg_geom_point(point)))
+    {
+        ctx->contains = true;
+        return false;
+    }
+    return true;
+}
+
+static bool multilinestring_contains_multipoint(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    if (!tg_geom_covers(geom, other)) {
+        return false;
+    }
+    struct multilinestring_contains_multipoint_ctx ctx = {
+        .multiline = geom,
+    };
+    tg_geom_foreach(other, multilinestring_contains_multipoint_iter, &ctx);
+    return ctx.contains;
+}
+
+static bool multi_contains_geom(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    // All children of 'other' must be covered by 'geom', but only a
+    // highest-dimension child must intersect the interior of 'geom'.
+    if (!tg_geom_covers(geom, other)) {
+        return false;
+    }
+    struct geom_contains_iter_ctx ctx = {
+        .geom = geom,
+        .min_dim = tg_geom_de9im_dims(other),
+    };
+    tg_geom_foreach(other, geom_contains_iter, &ctx);
+    return ctx.result;
+}
+static bool multilinestring_contains_geom(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    if (other) {
+        switch (other->head.base) {
+        case BASE_POINT:
+            return multilinestring_contains_point(geom,
+                ((struct boxed_point*)other)->point);
+        case BASE_GEOM:
+            switch (other->head.type) {
+            case TG_POINT:
+                return (other->head.flags&IS_EMPTY) != IS_EMPTY &&
+                    multilinestring_contains_point(geom, other->point);
+            case TG_MULTIPOINT:
+                return multilinestring_contains_multipoint(geom,
+                    other);
+            default:
+                break;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return multi_contains_geom(geom, other);
 }
 
 static bool base_geom_contains_geom(const struct tg_geom *geom, 
@@ -6286,14 +6406,13 @@ static bool base_geom_contains_geom(const struct tg_geom *geom,
         case TG_POLYGON:
             return poly_contains_geom(geom->poly, other);
         case TG_MULTIPOINT:
+            return multi_contains_geom(geom, other);
         case TG_MULTILINESTRING:
+            return multilinestring_contains_geom(geom, other);
         case TG_MULTIPOLYGON:
-        case TG_GEOMETRYCOLLECTION: {
-            // all children of 'other' must be fully within 'geom'
-            struct geom_contains_iter_ctx ctx = { .geom = geom };
-            tg_geom_foreach(other, geom_contains_iter, &ctx);
-            return ctx.result;
-        }
+            return multi_contains_geom(geom, other);
+        case TG_GEOMETRYCOLLECTION:
+            return multi_contains_geom(geom, other);
         }
     }
     return false;
@@ -6318,6 +6437,16 @@ static bool point_contains_geom(struct tg_point point,
         }
     }
     return false;
+}
+
+static bool multiline_boundary_point(const struct tg_geom *geom,
+    struct tg_point point);
+
+static bool multilinestring_contains_point(const struct tg_geom *geom,
+    struct tg_point point)
+{
+    return tg_geom_covers_point(geom, point) &&
+        !multiline_boundary_point(geom, point);
 }
 
 /// Tests whether 'a' contains 'b', and 'b' is not touching the boundary of 'a'.
@@ -6364,6 +6493,15 @@ bool tg_point_contains_geom(struct tg_point a, const struct tg_geom *b) {
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 
+static bool multilinestring_touches_point(const struct tg_geom *geom,
+    struct tg_point point);
+
+static bool multilinestring_touches_line(const struct tg_geom *geom,
+    struct tg_line *line);
+
+static bool multilinestring_touches_multilinestring(const struct tg_geom *geom,
+    const struct tg_geom *other);
+
 static bool point_touches_geom(struct tg_point point,
     const struct tg_geom *geom);
 
@@ -6378,8 +6516,9 @@ static bool point_touches_base_geom(struct tg_point point,
             return tg_point_touches_line(point, geom->line);
         case TG_POLYGON: 
             return tg_point_touches_poly(point, geom->poly);
-        case TG_MULTIPOINT: 
-        case TG_MULTILINESTRING: 
+        case TG_MULTILINESTRING:
+            return multilinestring_touches_point(geom, point);
+        case TG_MULTIPOINT:
         case TG_MULTIPOLYGON:
         case TG_GEOMETRYCOLLECTION:
             if (geom->multi) {
@@ -6430,19 +6569,24 @@ static bool line_touches_base_geom(struct tg_line *line,
             return tg_line_touches_line(line, geom->line);
         case TG_POLYGON: 
             return tg_line_touches_poly(line, geom->poly);
-        case TG_MULTIPOINT: 
-        case TG_MULTILINESTRING: 
+        case TG_MULTILINESTRING:
+            return multilinestring_touches_line(geom, line);
+        case TG_MULTIPOINT:
         case TG_MULTIPOLYGON:
-        case TG_GEOMETRYCOLLECTION: 
+        case TG_GEOMETRYCOLLECTION: {
+            bool touches = false;
             if (geom->multi) {
                 for (int i = 0; i < geom->multi->ngeoms; i++) {
-                    if (line_touches_geom(line, geom->multi->geoms[i])) {
-                        return true;
+                    const struct tg_geom *child = geom->multi->geoms[i];
+                    if (line_touches_geom(line, child)) {
+                        touches = true;
+                    } else if (line_intersects_geom(line, child)) {
+                        return false;
                     }
                 }
             }
-            return false;
-        }
+            return touches;
+        }}
     }
     return false;
 }
@@ -6524,9 +6668,73 @@ static bool poly_touches_geom(struct tg_poly *poly,
     return false;
 }
 
+static bool multi_touches_geom(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    bool touches = false;
+    if (geom->multi) {
+        for (int i = 0; i < geom->multi->ngeoms; i++) {
+            const struct tg_geom *child = geom->multi->geoms[i];
+            if (tg_geom_touches(child, other)) {
+                touches = true;
+            } else if (tg_geom_intersects(child, other)) {
+                return false;
+            }
+        }
+    }
+    return touches;
+}
+
+static bool geometrycollection_touches_geom(const struct tg_geom *geom,
+    const struct tg_geom *other);
+
+
+static bool multilinestring_touches_geom(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    if (other) {
+        switch (other->head.base) {
+        case BASE_POINT:
+            return multilinestring_touches_point(geom,
+                ((struct boxed_point*)other)->point);
+        case BASE_LINE:
+            return multilinestring_touches_line(geom,
+                (struct tg_line*)other);
+        case BASE_GEOM:
+            if ((other->head.flags&IS_EMPTY) == IS_EMPTY) {
+                break;
+            }
+            switch (other->head.type) {
+            case TG_POINT:
+                return multilinestring_touches_point(geom,
+                    other->point);
+            case TG_LINESTRING:
+                return multilinestring_touches_line(geom,
+                    other->line);
+            case TG_MULTILINESTRING:
+                return multilinestring_touches_multilinestring(geom,
+                    other);
+            case TG_MULTIPOINT:
+                return multi_touches_geom(other, geom);
+            default:
+                break;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return multi_touches_geom(geom, other);
+}
+
 static bool base_geom_touches_geom(const struct tg_geom *geom, 
     const struct tg_geom *other)
 {
+    if (other && other->head.base == BASE_GEOM &&
+        other->head.type == TG_GEOMETRYCOLLECTION)
+    {
+        return geometrycollection_touches_geom(other, geom);
+    }
     if ((geom->head.flags&IS_EMPTY) != IS_EMPTY) {
         switch (geom->head.type) {
         case TG_POINT: 
@@ -6535,25 +6743,232 @@ static bool base_geom_touches_geom(const struct tg_geom *geom,
             return line_touches_geom(geom->line, other);
         case TG_POLYGON: 
             return poly_touches_geom(geom->poly, other);
-        case TG_MULTIPOINT: 
-        case TG_MULTILINESTRING: 
+        case TG_MULTIPOINT:
+            return multi_touches_geom(geom, other);
+        case TG_MULTILINESTRING:
+            return multilinestring_touches_geom(geom, other);
         case TG_MULTIPOLYGON:
-        case TG_GEOMETRYCOLLECTION: {
-            bool touches = false;
-            if (geom->multi) {
-                for (int i = 0; i < geom->multi->ngeoms; i++) {
-                    const struct tg_geom *child = geom->multi->geoms[i];
-                    if (tg_geom_touches(child, other)) {
-                        touches = true;
-                    } else if (tg_geom_intersects(child, other)) {
-                        return false;
-                    }
-                }
-            }
-            return touches;
-         }}
+            return multi_touches_geom(geom, other);
+        case TG_GEOMETRYCOLLECTION:
+            return geometrycollection_touches_geom(geom, other);
+        }
     }
     return false;
+}
+
+static bool line_boundary_intersection(const struct tg_line *line,
+    struct tg_segment a, struct tg_segment b)
+{
+    int npoints = tg_line_num_points(line);
+    if (npoints < 2) {
+        return false;
+    }
+    struct tg_point endpoints[] = {
+        tg_line_point_at(line, 0),
+        tg_line_point_at(line, npoints-1),
+    };
+    bool boundary = false;
+    for (int i = 0; i < 2; i++) {
+        if (tg_segment_covers_point(a, endpoints[i]) &&
+            tg_segment_covers_point(b, endpoints[i]))
+        {
+            boundary = !boundary;
+        }
+    }
+    return boundary;
+}
+
+// For a single-point segment intersection, count the endpoints of the whole
+// geometry at that intersection. This avoids calculating a new coordinate and
+// also finds boundary points belonging to components outside the segment pair.
+static bool multiline_boundary_intersection(const struct tg_geom *geom,
+    struct tg_segment a, struct tg_segment b)
+{
+    if (geom) {
+        switch (geom->head.base) {
+        case BASE_LINE:
+            return line_boundary_intersection((const struct tg_line*)geom,
+                a, b);
+        case BASE_GEOM:
+            switch (geom->head.type) {
+            case TG_LINESTRING:
+                return line_boundary_intersection(geom->line, a, b);
+            case TG_MULTILINESTRING: {
+                bool boundary = false;
+                if (geom->multi) {
+                    for (int i = 0; i < geom->multi->ngeoms; i++) {
+                        const struct tg_line *line =
+                            tg_geom_line(geom->multi->geoms[i]);
+                        if (line_boundary_intersection(line, a, b)) {
+                            boundary = !boundary;
+                        }
+                    }
+                }
+                return boundary;
+            }
+            default:
+                break;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+static bool multiline_boundary_point(const struct tg_geom *geom,
+    struct tg_point point)
+{
+    struct tg_segment singleton = { point, point };
+    return multiline_boundary_intersection(geom, singleton, singleton);
+}
+
+struct multiline_touches_iter_ctx {
+    const struct tg_geom *a;
+    const struct tg_geom *b;
+    bool intersects;
+    bool interior;
+};
+
+static bool multiline_touches_iter(struct tg_segment a, int aidx,
+    struct tg_segment b, int bidx, void *udata)
+{
+    (void)aidx;
+    (void)bidx;
+    struct multiline_touches_iter_ctx *ctx = udata;
+    ctx->intersects = true;
+
+    // Two distinct shared endpoints imply a positive-length overlap. A finite
+    // set of boundary points cannot remove its interior/interior intersection.
+    struct tg_point endpoints[] = { a.a, a.b, b.a, b.b };
+    struct tg_point shared = { 0 };
+    bool found = false;
+    for (int i = 0; i < 4; i++) {
+        if (tg_segment_covers_point(a, endpoints[i]) &&
+            tg_segment_covers_point(b, endpoints[i]))
+        {
+            if (found && !pteq(shared, endpoints[i])) {
+                ctx->interior = true;
+                return false;
+            }
+            shared = endpoints[i];
+            found = true;
+        }
+    }
+    // The intersection is a single point, possibly in both segment interiors.
+    // It must belong to the boundary of at least one whole operand.
+    if (!multiline_boundary_intersection(ctx->a, a, b) &&
+        !multiline_boundary_intersection(ctx->b, a, b))
+    {
+        ctx->interior = true;
+        return false;
+    }
+    return true;
+}
+
+static bool multilinestring_touches_point(const struct tg_geom *geom,
+    struct tg_point point)
+{
+    return multiline_boundary_point(geom, point);
+}
+
+static bool multilinestring_touches_line(const struct tg_geom *geom,
+    struct tg_line *line)
+{
+    struct multiline_touches_iter_ctx ctx = {
+        .a = geom, .b = (const struct tg_geom*)line,
+    };
+    if (geom->multi) {
+        for (int i = 0; i < geom->multi->ngeoms; i++) {
+            const struct tg_line *child = tg_geom_line(geom->multi->geoms[i]);
+            tg_line_line_search(child, line, multiline_touches_iter, &ctx);
+            if (ctx.interior) {
+                return false;
+            }
+        }
+    }
+    return ctx.intersects;
+}
+
+static bool multilinestring_touches_multilinestring(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    struct multiline_touches_iter_ctx ctx = { .a = geom, .b = other };
+    if (geom->multi && other->multi) {
+        for (int i = 0; i < geom->multi->ngeoms; i++) {
+            const struct tg_line *line = tg_geom_line(geom->multi->geoms[i]);
+            for (int j = 0; j < other->multi->ngeoms; j++) {
+                const struct tg_line *other_line =
+                    tg_geom_line(other->multi->geoms[j]);
+                tg_line_line_search(line, other_line, multiline_touches_iter,
+                    &ctx);
+                if (ctx.interior) {
+                    return false;
+                }
+            }
+        }
+    }
+    return ctx.intersects;
+}
+
+struct geometrycollection_touches_ctx {
+    const struct tg_geom *other;
+    int collection_dim;
+    int other_dim;
+    bool touches;
+    bool interior_intersects;
+};
+
+struct geometrycollection_touches_child_ctx {
+    struct geometrycollection_touches_ctx *ctx;
+    const struct tg_geom *child;
+};
+
+static bool geometrycollection_touches_other_iter(const struct tg_geom *geom,
+    void *udata)
+{
+    struct geometrycollection_touches_child_ctx *child_ctx = udata;
+    struct geometrycollection_touches_ctx *ctx = child_ctx->ctx;
+    if (!tg_geom_is_empty(geom) && tg_geom_de9im_dims(geom) >= ctx->other_dim) {
+        if (tg_geom_touches(child_ctx->child, geom)) {
+            ctx->touches = true;
+        } else if (tg_geom_intersects(child_ctx->child, geom)) {
+            ctx->interior_intersects = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool geometrycollection_touches_iter(const struct tg_geom *geom,
+    void *udata)
+{
+    struct geometrycollection_touches_ctx *ctx = udata;
+    if (!tg_geom_is_empty(geom) &&
+        tg_geom_de9im_dims(geom) >= ctx->collection_dim)
+    {
+        struct geometrycollection_touches_child_ctx child_ctx = {
+            .ctx = ctx,
+            .child = geom,
+        };
+        tg_geom_foreach(ctx->other, geometrycollection_touches_other_iter,
+            &child_ctx);
+        return !ctx->interior_intersects;
+    }
+    return true;
+}
+
+static bool geometrycollection_touches_geom(const struct tg_geom *geom,
+    const struct tg_geom *other)
+{
+    struct geometrycollection_touches_ctx ctx = {
+        .other = other,
+        .collection_dim = tg_geom_de9im_dims(geom),
+        .other_dim = tg_geom_de9im_dims(other),
+    };
+    tg_geom_foreach(geom, geometrycollection_touches_iter, &ctx);
+    return ctx.touches && !ctx.interior_intersects;
 }
 
 /// Tests whether a geometry 'a' touches 'b'. 
@@ -6562,10 +6977,18 @@ static bool base_geom_touches_geom(const struct tg_geom *geom,
 /// @see GeometryPredicates
 bool tg_geom_touches(const struct tg_geom *geom, const struct tg_geom *other) {
     if (geom) {
+        bool other_is_geometrycollection = other &&
+            other->head.base == BASE_GEOM &&
+            other->head.type == TG_GEOMETRYCOLLECTION;
+        bool geom_is_geometrycollection = geom->head.base == BASE_GEOM &&
+            geom->head.type == TG_GEOMETRYCOLLECTION;
+        if (other_is_geometrycollection && !geom_is_geometrycollection) {
+            return tg_geom_touches(other, geom);
+        }
         switch (geom->head.base) {
         case BASE_GEOM:
             return base_geom_touches_geom(geom, other);
-        case BASE_POINT: 
+        case BASE_POINT:
             return point_touches_geom(((struct boxed_point*)geom)->point,
                 other);
         case BASE_LINE:
@@ -6595,9 +7018,10 @@ bool tg_point_touches_geom(struct tg_point a, const struct tg_geom *b) {
 /// @see GeometryPredicates
 bool tg_geom_covers_point(const struct tg_geom *a, struct tg_point b) {
     struct boxed_point bpoint = {
-        .head = { .base = BASE_POINT, .type = TG_POINT },
         .point = b,
     };
+    bpoint.head.base = BASE_POINT;
+    bpoint.head.type = TG_POINT;
     return tg_geom_covers(a, (struct tg_geom*)&bpoint);
 }
 
@@ -6611,9 +7035,10 @@ bool tg_geom_covers_xy(const struct tg_geom *a, double x, double y) {
 /// @see GeometryPredicates
 bool tg_geom_intersects_point(const struct tg_geom *a, struct tg_point b) {
     struct boxed_point bpoint = {
-        .head = { .base = BASE_POINT, .type = TG_POINT },
         .point = b,
     };
+    bpoint.head.base = BASE_POINT;
+    bpoint.head.type = TG_POINT;
     return tg_geom_intersects(a, (struct tg_geom*)&bpoint);
 }
 
@@ -6627,7 +7052,7 @@ bool tg_geom_intersects_xy(const struct tg_geom *a, double x, double y) {
 /// @param geom Input geometry
 /// @return Array of coordinates
 /// @return NULL if there are no extra coordinates 
-/// @note These are the raw coodinates provided by a constructor like 
+/// @note These are the raw coordinates provided by a constructor like 
 /// tg_geom_new_polygon_z() or from a parsed source like WKT "POLYGON Z ...".
 /// @see tg_geom_num_extra_coords()
 const double *tg_geom_extra_coords(const struct tg_geom *geom) {
@@ -6678,7 +7103,7 @@ bool tg_geom_has_m(const struct tg_geom *geom) {
 
 /// Get the Z coordinate of a Point geometry.
 /// @param geom Input geometry
-/// @return For a TG_POINT geometry, returns the Z coodinate.
+/// @return For a TG_POINT geometry, returns the Z coordinate.
 /// @return For everything else returns zero.
 double tg_geom_z(const struct tg_geom *geom) {
     if (!geom || geom->head.base != BASE_GEOM || geom->head.type != TG_POINT) {
@@ -6689,7 +7114,7 @@ double tg_geom_z(const struct tg_geom *geom) {
 
 /// Get the M coordinate of a Point geometry.
 /// @param geom Input geometry
-/// @return For a TG_POINT geometry, returns the M coodinate.
+/// @return For a TG_POINT geometry, returns the M coordinate.
 /// @return For everything else returns zero.
 double tg_geom_m(const struct tg_geom *geom) {
     if (!geom || geom->head.base != BASE_GEOM || geom->head.type != TG_POINT) {
@@ -7374,12 +7799,12 @@ static uint32_t decode_hex(const uint8_t *str) {
 }
 
 static bool is_surrogate(uint32_t cp) {
-    return cp > 55296 && cp < 57344;
+    return cp >= 55296 && cp < 57344;
 }
 
 static uint32_t decode_codepoint(uint32_t cp1, uint32_t cp2) {
-    return cp1 > 55296  && cp1 < 56320 && cp2 > 56320 && cp2 < 57344 ?
-        ((cp1 - 55296) << 10) | ((cp2 - 56320) + 65536) :
+    return cp1 >= 55296 && cp1 < 56320 && cp2 >= 56320 && cp2 < 57344 ?
+        ((cp1 - 55296) << 10) + (cp2 - 56320) + 65536 :
         65533;
 }
 
@@ -7912,14 +8337,16 @@ const char *tg_geom_error(const struct tg_geom *geom) {
     return (geom->head.flags&IS_ERROR) == IS_ERROR ? geom->error : NULL;
 }
 
-static bool buf_append_json_pair(struct tg_buf *buf, struct json key,
+static bool buf_append_json_pair(struct tg_buf *buf, struct json key, 
     struct json val)
 {
     size_t len = buf->len;
     if (!tg_buf_append_byte(buf, buf->len == 0 ? '{' : ',') ||
-        !tg_buf_append_bytes(buf, (uint8_t*)json_raw(key), json_raw_length(key)) ||
-        !tg_buf_append_byte(buf, ':') ||
-        !tg_buf_append_bytes(buf, (uint8_t*)json_raw(val), json_raw_length(val)))
+        !tg_buf_append_bytes(buf, (uint8_t*)json_raw(key), 
+            json_raw_length(key)) || 
+        !tg_buf_append_byte(buf, ':') || 
+        !tg_buf_append_bytes(buf, (uint8_t*)json_raw(val), 
+            json_raw_length(val)))
     {
         buf->len = len;
         return false;
@@ -8095,8 +8522,11 @@ def_vec(struct gvec, struct tg_geom*, gvec_append, 1)
     goto done; \
 done: \
     if (!geom) goto fail; \
-    geom->head.flags |= flags; \
-    if (extra) geom->xjson = extra; \
+    geom->head.flags |=  flags; \
+    if (extra) { \
+        geom->xjson = extra; \
+        geom->msglen = strlen(extra); \
+    } \
     cleanup; \
     return geom; \
 fail: \
@@ -8164,7 +8594,7 @@ static struct tg_geom *parse_geojson_point(struct json json, bool req_geom,
             break;
         }
     }
-    PARSE_GEOJSON_BASIC_TAIL({})
+    PARSE_GEOJSON_BASIC_TAIL()
 }
 
 static bool check_parse_posns(enum base base, double *posns, int nposns,
@@ -8603,11 +9033,11 @@ static struct tg_geom *parse_geojson_feature(struct json json, enum tg_index ix)
     if (geom->head.base == BASE_GEOM && geom->xjson) {
         // combine the two together as '[feature-extra,geometry-extra]'
         size_t xn0 = extra ? strlen(extra) : 0;
-        size_t xn1 = strlen(geom->xjson);
-        if (!tg_buf_append_byte(&combined, '[') ||
-            !tg_buf_append_bytes(&combined,
+        size_t xn1 = geom->msglen;
+        if (!tg_buf_append_byte(&combined, '[') || 
+            !tg_buf_append_bytes(&combined, 
                 (uint8_t*)(xn0 ? extra : "{}"), (xn0 ? xn0 : 2)) ||
-            !tg_buf_append_byte(&combined, ',') ||
+            !tg_buf_append_byte(&combined, ',') || 
             !tg_buf_append_bytes(&combined, (uint8_t*)geom->xjson, xn1) ||
             !tg_buf_append_byte(&combined, ']') ||
             !tg_buf_append_byte(&combined, '\0'))
@@ -8715,7 +9145,7 @@ struct tg_geom *tg_parse_geojsonn(const char *geojson, size_t len) {
 ///
 /// Supports [GeoJSON](https://datatracker.ietf.org/doc/html/rfc7946) standard,
 /// including Features, FeaturesCollection, ZM coordinates, properties, and
-/// arbritary JSON members.
+/// arbitrary JSON members.
 /// @param geojson A geojson string. Must be UTF8 and null-terminated.
 /// @returns A geometry or an error. Use tg_geom_error() after parsing to check
 /// for errors. 
@@ -10028,7 +10458,7 @@ static inline floating_decimal_64 d2d(const uint64_t ieeeMantissa,
             // Round even if the exact number is .....50..0.
             lastRemovedDigit = 4;
         }
-        // We need to take vr + 1 if vr is outside bounds or we need to round
+        // We need to take vr + 1 if vr is outside bounds or we need to round 
         // up.
         output = vr + ((vr == vm && (!acceptBounds || !vmIsTrailingZeros)) || 
             lastRemovedDigit >= 5);
@@ -10079,7 +10509,7 @@ static inline floating_decimal_64 d2d(const uint64_t ieeeMantissa,
     return fd;
 }
 
-static inline int to_chars64(const floating_decimal_64 v, const bool sign,
+static inline int to_chars64(const floating_decimal_64 v, const bool sign, 
     char* const result)
 {
     // Step 5: Print the decimal representation.
@@ -10272,7 +10702,7 @@ static void d2s_buffered(double f, char* result) {
     result[index] = '\0';
 }
 
-// Returns the number of decimal digits in v, which must not contain more than
+// Returns the number of decimal digits in v, which must not contain more than 
 // 9 digits.
 static inline uint32_t decimalLength9(const uint32_t v) {
     // Function precondition: v is not a 10-digit number.
@@ -10420,7 +10850,7 @@ static inline floating_decimal_32 f2d(const uint32_t ieeeMantissa,
             // 32-bit arithmetic is faster even on 64-bit machines.
             const int32_t l = FLOAT_POW5_INV_BITCOUNT +
                 pow5bits((int32_t)(q - 1)) - 1;
-            lastRemovedDigit = (uint8_t) (mulPow5InvDivPow2(mv, q - 1, -e2 +
+            lastRemovedDigit = (uint8_t) (mulPow5InvDivPow2(mv, q - 1, -e2 + 
                 (int32_t) q - 1 + l) % 10);
         }
         if (q <= 9) {
@@ -10446,7 +10876,7 @@ static inline floating_decimal_32 f2d(const uint32_t ieeeMantissa,
         vm = mulPow5divPow2(mm, (uint32_t) i, j);
         if (q != 0 && (vp - 1) / 10 <= vm / 10) {
             j = (int32_t) q - 1 - (pow5bits(i + 1) - FLOAT_POW5_BITCOUNT);
-            lastRemovedDigit = (uint8_t) (mulPow5divPow2(mv,
+            lastRemovedDigit = (uint8_t) (mulPow5divPow2(mv, 
                 (uint32_t) (i + 1), j) % 10);
         }
         if (q <= 1) {
@@ -10455,7 +10885,7 @@ static inline floating_decimal_32 f2d(const uint32_t ieeeMantissa,
             // mv = 4 * m2, so it always has at least two trailing 0 bits.
             vrIsTrailingZeros = true;
             if (acceptBounds) {
-                // mm = mv - 1 - mmShift, so it has 1 trailing 0 bit iff
+                // mm = mv - 1 - mmShift, so it has 1 trailing 0 bit iff 
                 // mmShift == 1.
                 vmIsTrailingZeros = mmShift == 1;
             } else {
@@ -10504,7 +10934,7 @@ static inline floating_decimal_32 f2d(const uint32_t ieeeMantissa,
         }
         // We need to take vr + 1 if vr is outside bounds or we need to round
         // up.
-        output = vr + ((vr == vm && (!acceptBounds || !vmIsTrailingZeros)) ||
+        output = vr + ((vr == vm && (!acceptBounds || !vmIsTrailingZeros)) || 
             lastRemovedDigit >= 5);
     } else {
         // Specialized for the common case (~96.0%). Percentages below are
@@ -10523,7 +10953,7 @@ static inline floating_decimal_32 f2d(const uint32_t ieeeMantissa,
         output = vr + (vr == vm || lastRemovedDigit >= 5);
     }
     const int32_t exp = e10 + removed;
-
+  
     floating_decimal_32 fd;
     fd.exponent = exp;
     fd.mantissa = output;
@@ -10613,14 +11043,14 @@ static int f2s_buffered_n(float f, char* result) {
 
 
     // Decode bits into sign, mantissa, and exponent.
-    const bool ieeeSign = ((bits >> (FLOAT_MANTISSA_BITS +
+    const bool ieeeSign = ((bits >> (FLOAT_MANTISSA_BITS + 
         FLOAT_EXPONENT_BITS)) & 1) != 0;
     const uint32_t ieeeMantissa = bits & ((1u << FLOAT_MANTISSA_BITS) - 1);
-    const uint32_t ieeeExponent = (bits >> FLOAT_MANTISSA_BITS) &
+    const uint32_t ieeeExponent = (bits >> FLOAT_MANTISSA_BITS) & 
         ((1u << FLOAT_EXPONENT_BITS) - 1);
 
     // Case distinction; exit early for the easy cases.
-    if (ieeeExponent == ((1u << FLOAT_EXPONENT_BITS) - 1u) ||
+    if (ieeeExponent == ((1u << FLOAT_EXPONENT_BITS) - 1u) || 
         (ieeeExponent == 0 && ieeeMantissa == 0))
     {
         return copy_special_str(result, ieeeSign, ieeeExponent, ieeeMantissa);
@@ -10805,10 +11235,10 @@ static enum RyuStatus s2d_n(const char * buffer, const int len, double * result)
         // turn requires that the largest power of 2 that divides m10 + e10 is
         // greater than e2. If e2 is less than e10, then the result must be
         // exact. Otherwise we use the existing multipleOfPowerOf2 function.
-        trailingZeros = e2 < e10 || (e2 - e10 < 64 && multipleOfPowerOf2(m10,
+        trailingZeros = e2 < e10 || (e2 - e10 < 64 && multipleOfPowerOf2(m10, 
             e2 - e10));
     } else {
-        e2 = floor_log2(m10) + e10 - ceil_log2pow5(-e10) -
+        e2 = floor_log2(m10) + e10 - ceil_log2pow5(-e10) - 
             (DOUBLE_MANTISSA_BITS + 1);
         int j = e2 - e10 + ceil_log2pow5(-e10) - 1 + DOUBLE_POW5_INV_BITCOUNT;
         assert(-e10 < DOUBLE_POW5_INV_TABLE_SIZE);
@@ -10817,25 +11247,25 @@ static enum RyuStatus s2d_n(const char * buffer, const int len, double * result)
     }
 
     // Compute the final IEEE exponent.
-    uint32_t ieee_e2 = (uint32_t) max32(0, e2 + DOUBLE_EXPONENT_BIAS +
+    uint32_t ieee_e2 = (uint32_t) max32(0, e2 + DOUBLE_EXPONENT_BIAS + 
         floor_log2(m2));
 
     if (ieee_e2 > 0x7fe) {
-        // Final IEEE exponent is larger than the maximum representable;
+        // Final IEEE exponent is larger than the maximum representable; 
         // return +/-Infinity.
-        uint64_t ieee = (((uint64_t) signedM) << (DOUBLE_EXPONENT_BITS +
+        uint64_t ieee = (((uint64_t) signedM) << (DOUBLE_EXPONENT_BITS + 
             DOUBLE_MANTISSA_BITS)) | (0x7ffull << DOUBLE_MANTISSA_BITS);
         *result = int64Bits2Double(ieee);
         return RYU_SUCCESS;
     }
 
-    // We need to figure out how much we need to shift m2. The tricky part is
+    // We need to figure out how much we need to shift m2. The tricky part is 
     // that we need to take the final IEEE exponent into account, so we need to
     // reverse the bias and also special-case the value 0.
-    int32_t shift = (ieee_e2 == 0 ? 1 : ieee_e2) - e2 - DOUBLE_EXPONENT_BIAS -
+    int32_t shift = (ieee_e2 == 0 ? 1 : ieee_e2) - e2 - DOUBLE_EXPONENT_BIAS - 
         DOUBLE_MANTISSA_BITS;
     assert(shift >= 0);
-
+    
     // We need to round up if the exact value is more than 0.5 above the value
     // we computed. That's equivalent to checking if the last removed bit was 1
     // and either the value was not just trailing zeros or the result would
@@ -10856,8 +11286,8 @@ static enum RyuStatus s2d_n(const char * buffer, const int len, double * result)
         // for overflow here.
         ieee_e2++;
     }
-
-    uint64_t ieee = (((((uint64_t) signedM) << DOUBLE_EXPONENT_BITS) |
+    
+    uint64_t ieee = (((((uint64_t) signedM) << DOUBLE_EXPONENT_BITS) | 
         (uint64_t)ieee_e2) << DOUBLE_MANTISSA_BITS) | ieee_m2;
     *result = int64Bits2Double(ieee);
     return RYU_SUCCESS;
@@ -10949,7 +11379,7 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
     }
 
     if ((m10digits + e10 <= -46) || (m10 == 0)) {
-        // Number is less than 1e-46, which should be rounded down to 0;
+        // Number is less than 1e-46, which should be rounded down to 0; 
         // return +/-0.0.
         uint32_t ieee = ((uint32_t) signedM) << (FLOAT_EXPONENT_BITS +
             FLOAT_MANTISSA_BITS);
@@ -10958,20 +11388,20 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
     }
     if (m10digits + e10 >= 40) {
         // Number is larger than 1e+39, which should be rounded to +/-Infinity.
-        uint32_t ieee = (((uint32_t) signedM) << (FLOAT_EXPONENT_BITS +
+        uint32_t ieee = (((uint32_t) signedM) << (FLOAT_EXPONENT_BITS + 
             FLOAT_MANTISSA_BITS)) | (0xffu << FLOAT_MANTISSA_BITS);
         *result = int32Bits2Float(ieee);
         return RYU_SUCCESS;
     }
 
-    // Convert to binary float m2 * 2^e2, while retaining information about
+    // Convert to binary float m2 * 2^e2, while retaining information about 
     // whether the conversion was exact (trailingZeros).
     int32_t e2;
     uint32_t m2;
     bool trailingZeros;
     if (e10 >= 0) {
         // The length of m * 10^e in bits is:
-        //   log2(m10 * 10^e10) = log2(m10) + e10 log2(10) = log2(m10) + e10 +
+        //   log2(m10 * 10^e10) = log2(m10) + e10 log2(10) = log2(m10) + e10 + 
         //   e10 * log2(5)
         //
         // We want to compute the FLOAT_MANTISSA_BITS + 1 top-most bits (+1 for
@@ -10979,9 +11409,9 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
         // binary output exponent of
         //   log2(m10 * 10^e10) - (FLOAT_MANTISSA_BITS + 1).
         //
-        // We use floor(log2(5^e10)) so that we get at least this many bits;
+        // We use floor(log2(5^e10)) so that we get at least this many bits; 
         // better to have an additional bit than to not have enough bits.
-        e2 = floor_log2_32(m10) + e10 + log2pow5(e10) - (FLOAT_MANTISSA_BITS +
+        e2 = floor_log2_32(m10) + e10 + log2pow5(e10) - (FLOAT_MANTISSA_BITS + 
             1);
 
         // We now compute [m10 * 10^e10 / 2^e2] = [m10 * 5^e10 / 2^(e2-e10)].
@@ -10994,12 +11424,12 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
         //   [m10 * 10^e10 / 2^e2] == m10 * 10^e10 / 2^e2.
         // This can only be the case if 2^e2 divides m10 * 10^e10, which in
         // turn requires that the largest power of 2 that divides m10 + e10 is
-        // greater than e2. If e2 is less than e10, then the result must be
+        // greater than e2. If e2 is less than e10, then the result must be 
         // exact. Otherwise we use the existing multipleOfPowerOf2 function.
         trailingZeros = e2 < e10 || (e2 - e10 < 32 && multipleOfPowerOf2_32(m10,
             e2 - e10));
     } else {
-        e2 = floor_log2_32(m10) + e10 - ceil_log2pow5(-e10) -
+        e2 = floor_log2_32(m10) + e10 - ceil_log2pow5(-e10) - 
             (FLOAT_MANTISSA_BITS + 1);
 
         // We now compute [m10 * 10^e10 / 2^e2] = [m10 / (5^(-e10) 2^(e2-e10))].
@@ -11010,39 +11440,39 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
         //   [m10 / (5^(-e10) 2^(e2-e10))] == m10 / (5^(-e10) 2^(e2-e10))
         //
         // If e2-e10 >= 0, we need to check whether (5^(-e10) 2^(e2-e10))
-        // divides m10, which is the case iff pow5(m10) >= -e10 AND
+        // divides m10, which is the case iff pow5(m10) >= -e10 AND 
         //    pow2(m10) >= e2-e10.
         //
         // If e2-e10 < 0, we have actually computed
         //    [m10 * 2^(e10 e2) / 5^(-e10)] above, and we need to check
         // whether 5^(-e10) divides (m10 * 2^(e10-e2)), which is the case iff
         // pow5(m10 * 2^(e10-e2)) = pow5(m10) >= -e10.
-        trailingZeros = (e2 < e10 || (e2 - e10 < 32 &&
-            multipleOfPowerOf2_32(m10, e2 - e10))) &&
+        trailingZeros = (e2 < e10 || (e2 - e10 < 32 && 
+            multipleOfPowerOf2_32(m10, e2 - e10))) && 
             multipleOfPowerOf5_32(m10, -e10);
     }
 
     // Compute the final IEEE exponent.
-    uint32_t ieee_e2 = (uint32_t) max32(0, e2 + FLOAT_EXPONENT_BIAS +
+    uint32_t ieee_e2 = (uint32_t) max32(0, e2 + FLOAT_EXPONENT_BIAS + 
         floor_log2_32(m2));
 
     if (ieee_e2 > 0xfe) {
-        // Final IEEE exponent is larger than the maximum representable;
+        // Final IEEE exponent is larger than the maximum representable; 
         // return +/-Infinity.
-        uint32_t ieee = (((uint32_t) signedM) << (FLOAT_EXPONENT_BITS +
+        uint32_t ieee = (((uint32_t) signedM) << (FLOAT_EXPONENT_BITS + 
             FLOAT_MANTISSA_BITS)) | (0xffu << FLOAT_MANTISSA_BITS);
         *result = int32Bits2Float(ieee);
         return RYU_SUCCESS;
     }
 
-    // We need to figure out how much we need to shift m2. The tricky part is
+    // We need to figure out how much we need to shift m2. The tricky part is 
     // that we need to take the final IEEE exponent into account, so we need
     // to reverse the bias and also special-case the value 0.
-    int32_t shift = (ieee_e2 == 0 ? 1 : ieee_e2) - e2 - FLOAT_EXPONENT_BIAS -
+    int32_t shift = (ieee_e2 == 0 ? 1 : ieee_e2) - e2 - FLOAT_EXPONENT_BIAS - 
         FLOAT_MANTISSA_BITS;
     assert(shift >= 0);
 
-    // We need to round up if the exact value is more than 0.5 above the value
+    // We need to round up if the exact value is more than 0.5 above the value 
     // we computed. That's equivalent to checking if the last removed bit was
     // 1 and either the value was not just trailing zeros or the result would
     // otherwise be odd.
@@ -11051,7 +11481,7 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
     // exponent ieee_e2 now.
     trailingZeros &= (m2 & ((1u << (shift - 1)) - 1)) == 0;
     uint32_t lastRemovedBit = (m2 >> (shift - 1)) & 1;
-    bool roundUp = (lastRemovedBit != 0) && (!trailingZeros || (((m2 >> shift)
+    bool roundUp = (lastRemovedBit != 0) && (!trailingZeros || (((m2 >> shift) 
         & 1) != 0));
 
     uint32_t ieee_m2 = (m2 >> shift) + roundUp;
@@ -11065,7 +11495,7 @@ static enum RyuStatus s2f_n(const char * buffer, const int len, float * result){
         // for overflow here.
         ieee_e2++;
     }
-    uint32_t ieee = (((((uint32_t) signedM) << FLOAT_EXPONENT_BITS) |
+    uint32_t ieee = (((((uint32_t) signedM) << FLOAT_EXPONENT_BITS) | 
         (uint32_t)ieee_e2) << FLOAT_MANTISSA_BITS) | ieee_m2;
     *result = int32Bits2Float(ieee);
     return RYU_SUCCESS;
@@ -11318,14 +11748,14 @@ static size_t fp_utoa(union fpoint fpoint, int bits, char fmt,
 ///
 /// Returns the number of characters, not including the null-terminator, needed
 /// to store the double into the C string buffer.
-/// If the returned length is greater than nbytes-1, then only a parital copy
+/// If the returned length is greater than nbytes-1, then only a partial copy
 /// occurred.
-///
-/// The format is one of
+/// 
+/// The format is one of 
 ///   'e' (-d.ddddedd, a decimal exponent)
 ///   'E' (-d.ddddEdd, a decimal exponent)
 ///   'f' (-ddd.dddd, no exponent)
-///   'g' ('e' for large exponents, 'f' otherwise)
+///   'g' ('e' for large exponents, 'f' otherwise) 
 ///   'G' ('E' for large exponents, 'f' otherwise)
 ///   'j' ('e' for large exponents, 'f' otherwise) (matches javascript format)
 ///   'J' ('E' for large exponents, 'f' otherwise) (matches javascript format)
@@ -11338,14 +11768,14 @@ FP_EXTERN size_t fp_dtoa(double d, char fmt, char dst[], size_t n) {
 ///
 /// Returns the number of characters, not including the null-terminator, needed
 /// to store the float into the C string buffer.
-/// If the returned length is greater than nbytes-1, then only a parital copy
+/// If the returned length is greater than nbytes-1, then only a partial copy
 /// occurred.
-///
-/// The format is one of
+/// 
+/// The format is one of 
 ///   'e' (-d.ddddedd, a decimal exponent)
 ///   'E' (-d.ddddEdd, a decimal exponent)
 ///   'f' (-ddd.dddd, no exponent)
-///   'g' ('e' for large exponents, 'f' otherwise)
+///   'g' ('e' for large exponents, 'f' otherwise) 
 ///   'G' ('E' for large exponents, 'f' otherwise)
 ///   'j' ('e' for large exponents, 'f' otherwise) (matches javascript format)
 ///   'J' ('E' for large exponents, 'f' otherwise) (matches javascript format)
@@ -11951,7 +12381,7 @@ static void write_geom_geojson(const struct tg_geom *geom, struct writer *wr) {
 /// @param n Maximum number of bytes to be used in the buffer.
 /// @return  The number of characters, not including the null-terminator, 
 /// needed to store the content into the C string buffer.
-/// If the returned length is greater than n-1, then only a parital copy
+/// If the returned length is greater than n-1, then only a partial copy
 /// occurred, for example:
 ///
 /// ```
@@ -11984,6 +12414,27 @@ size_t tg_geom_geojson(const struct tg_geom *geom, char *dst, size_t n) {
 const char *tg_geom_extra_json(const struct tg_geom *geom) {
     return geom && geom->head.base == BASE_GEOM &&
           (geom->head.flags&IS_ERROR) != IS_ERROR ? geom->xjson : NULL;
+}
+
+/// Returns a string that represents any extra JSON from a parsed GeoJSON
+/// geometry. Such as the "id" or "properties" fields.
+/// @param geom Input geometry
+/// @param jsonlen Output json length, optional
+/// @return Returns a valid JSON object as a string, or NULL if the geometry
+/// did not come from GeoJSON or there is no extra JSON.
+/// @note The returned string does not need to be freed.
+/// @see tg_parse_geojson()
+const char *tg_geom_extra_json2(const struct tg_geom *geom, size_t *jsonlen) {
+    const char *xjson = 0;
+    size_t xjsonlen = 0;
+    if (geom && geom->head.base == BASE_GEOM &&
+        (geom->head.flags&IS_ERROR) != IS_ERROR)
+    {
+        xjson = geom->xjson;
+        xjsonlen = geom->msglen;
+    }
+    if (jsonlen) *jsonlen = xjsonlen;
+    return xjson;
 }
 
 //////////////////
@@ -12211,7 +12662,7 @@ bad_dims:
     return make_parse_error("%s", err_for_wkt_posn(dims));
 }
 
-static int parse_wkt_posns(enum base base, int dims, int depth, const char *wkt, 
+static int parse_wkt_posns(enum base base, int dims, int depth, const char *wkt,
     long len, struct dvec *posns, struct dvec *xcoords, const char **err)
 {
     (void)depth; // TODO: return correct depth errors
@@ -12238,7 +12689,7 @@ static int parse_wkt_posns(enum base base, int dims, int depth, const char *wkt,
             }
             i = wkt_trim_ws(wkt, len, i+1);
         }
-        // read each number, delimted by whitespace
+        // read each number, delimited by whitespace
         while (i < len) {
             double num;
             if (isnum(wkt[i])) {
@@ -13326,7 +13777,7 @@ static void write_geom_wkt(const struct tg_geom *geom, struct writer *wr) {
 /// @param n Maximum number of bytes to be used in the buffer.
 /// @return  The number of characters, not including the null-terminator, 
 /// needed to store the content into the C string buffer.
-/// If the returned length is greater than n-1, then only a parital copy
+/// If the returned length is greater than n-1, then only a partial copy
 /// occurred, for example:
 ///
 /// ```
@@ -13355,31 +13806,32 @@ static const char *wkb_invalid_child_type(void) {
     return "invalid child type";
 }
 
-static uint32_t read_uint32(const uint8_t *data, bool swap) {
-    uint32_t x = (((uint32_t)data[0])<<0)|(((uint32_t)data[1])<<8)|
-                 (((uint32_t)data[2])<<16)|(((uint32_t)data[3])<<24);
-#if defined(_WIN32) || defined(_WIN64)
-    return swap ? _byteswap_ulong(x) : x;
+#if defined(_MSC_VER)
+#include <stdlib.h>
+#define bswap32 _byteswap_ulong
+#define bswap64 _byteswap_uint64
 #else
-    return swap ? __builtin_bswap32(x) : x;
+#define bswap32 __builtin_bswap32
+#define bswap64 __builtin_bswap64
 #endif
+
+static uint32_t read_uint32(const uint8_t *data, bool swap) {
+    uint32_t x;
+    memcpy(&x, data, sizeof(uint32_t));
+    return swap ? bswap32(x) : x;
 }
 
 static uint64_t read_uint64(const uint8_t *data, bool swap) {
-    uint64_t x = (((uint64_t)data[0])<<0)|(((uint64_t)data[1])<<8)|
-                 (((uint64_t)data[2])<<16)|(((uint64_t)data[3])<<24)|
-                 (((uint64_t)data[4])<<32)|(((uint64_t)data[5])<<40)|
-                 (((uint64_t)data[6])<<48)|(((uint64_t)data[7])<<56);
-
-#if defined(_WIN32) || defined(_WIN64)
-    return swap ? _byteswap_uint64(x) : x;
-#else
-    return swap ? __builtin_bswap64(x) : x;
-#endif
+    uint64_t x;
+    memcpy(&x, data, sizeof(uint64_t));
+    return swap ? bswap64(x) : x;
 }
 
-static double read_double(const uint8_t *data, bool le) {
-    return ((union raw_double){.u=read_uint64(data, le)}).d;
+#undef bswap32
+#undef bswap64
+
+static double read_double(const uint8_t *data, bool swap) {
+    return ((union raw_double){.u=read_uint64(data, swap)}).d;
 }
 
 #define read_uint32(name) { \
@@ -13416,8 +13868,29 @@ static size_t parse_wkb_posns(enum base base, int dims,
     read_uint32(count);
     if (count == 0) return i;
     if (dims == 2 && !swap && len-i >= count*2*8) {
-        // Use the point data directly. No allocations. 
-        *points = (void*)(wkb+i);
+#if !defined(__x86_64__) && !defined(__aarch64__)
+        if (((uintptr_t)(wkb+i))&7) {
+            // Must load doubles into an array with an 8-byte boundary.
+            size_t cap = posns->cap;
+            cap = cap == 0 ? 2 : cap;
+            while (cap < count*2) {
+                cap *= 2;
+            }
+            double *data = tg_realloc(posns->data, cap*8);
+            if (!data) {
+                return PARSE_FAIL;
+            }
+            memcpy(data, wkb+i, count*2*8);
+            posns->data = data;
+            posns->cap = cap;
+            posns->len = count/2;
+            *points = (void*)posns->data;
+        } else
+#endif
+        {
+            // Use the point data directly. No allocations. 
+            *points = (void*)(wkb+i);
+        }
         *npoints = count;
         i += count*2*8; 
     } else {
@@ -13931,6 +14404,10 @@ invalid:
     goto fail;
 }
 
+#if !defined(_MSC_VER) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define IS_BIG_ENDIAN
+#endif
+
 static size_t parse_wkb(const uint8_t *wkb, size_t len, size_t i, int depth,
     enum tg_index ix, struct tg_geom **g)
 {
@@ -13942,12 +14419,10 @@ static size_t parse_wkb(const uint8_t *wkb, size_t len, size_t i, int depth,
 
     // Set the 'swap' bool which indicates that the wkb numbers need swapping
     // to match the host endianness.
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#ifdef IS_BIG_ENDIAN
     bool swap = wkb[i] == 1;
-#elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    bool swap = wkb[i] == 0;
 #else
-    #error "cannot determine byte order"
+    bool swap = wkb[i] == 0;
 #endif
     i++;
 
@@ -13955,7 +14430,13 @@ static size_t parse_wkb(const uint8_t *wkb, size_t len, size_t i, int depth,
     read_uint32(type);
 
     bool has_srid = !!(type & 0x20000000);
-    type &= 0xFFFF;
+    // PostGIS EWKB flag bits, in addition to the ISO type offsets below.
+    bool z = !!(type & 0x80000000);
+    bool m = !!(type & 0x40000000);
+    uint32_t t = type & 0xFFFF;
+    if (t >= 1000 && t <= 1999) { z = true; t -= 1000; }
+    else if (t >= 2000 && t <= 2999) { m = true; t -= 2000; }
+    else if (t >= 3000 && t <= 3999) { z = true; m = true; t -= 3000; }
     int srid = 0;
     if (has_srid) {
         // Read the SRID from the extended wkb format.
@@ -13966,34 +14447,15 @@ static size_t parse_wkb(const uint8_t *wkb, size_t len, size_t i, int depth,
     (void)srid; // Now throw it away.
 
     bool s = swap;
-    switch (type) {
-    case    1: return parse_wkb_point(wkb, len, i, s, 0, 0, d, ix, g);
-    case 1001: return parse_wkb_point(wkb, len, i, s, 1, 0, d, ix, g);
-    case 2001: return parse_wkb_point(wkb, len, i, s, 0, 1, d, ix, g);
-    case 3001: return parse_wkb_point(wkb, len, i, s, 1, 1, d, ix, g);
-    case    2: return parse_wkb_linestring(wkb, len, i, s, 0, 0, d, ix, g);
-    case 1002: return parse_wkb_linestring(wkb, len, i, s, 1, 0, d, ix, g);
-    case 2002: return parse_wkb_linestring(wkb, len, i, s, 0, 1, d, ix, g);
-    case 3002: return parse_wkb_linestring(wkb, len, i, s, 1, 1, d, ix, g);
-    case    3: return parse_wkb_polygon(wkb, len, i, s, 0, 0, d, ix, g); 
-    case 1003: return parse_wkb_polygon(wkb, len, i, s, 1, 0, d, ix, g); 
-    case 2003: return parse_wkb_polygon(wkb, len, i, s, 0, 1, d, ix, g); 
-    case 3003: return parse_wkb_polygon(wkb, len, i, s, 1, 1, d, ix, g); 
-    case    4: return parse_wkb_multipoint(wkb, len, i, s, 0, 0, d, ix, g);
-    case 1004: return parse_wkb_multipoint(wkb, len, i, s, 1, 0, d, ix, g);
-    case 2004: return parse_wkb_multipoint(wkb, len, i, s, 0, 1, d, ix, g);
-    case 3004: return parse_wkb_multipoint(wkb, len, i, s, 1, 1, d, ix, g);
-    case    5: return parse_wkb_multilinestring(wkb, len, i, s, 0, 0, d, ix, g);
-    case 1005: return parse_wkb_multilinestring(wkb, len, i, s, 1, 0, d, ix, g);
-    case 2005: return parse_wkb_multilinestring(wkb, len, i, s, 0, 1, d, ix, g);
-    case 3005: return parse_wkb_multilinestring(wkb, len, i, s, 1, 1, d, ix, g);
-    case    6: return parse_wkb_multipolygon(wkb, len, i, s, 0, 0, d, ix, g);
-    case 1006: return parse_wkb_multipolygon(wkb, len, i, s, 1, 0, d, ix, g);
-    case 2006: return parse_wkb_multipolygon(wkb, len, i, s, 0, 1, d, ix, g);
-    case 3006: return parse_wkb_multipolygon(wkb, len, i, s, 1, 1, d, ix, g);
-    case    7: case 1007: case 2007: case 3007: 
-        return parse_wkb_geometrycollection(wkb, len, i, s, 0, 0, d, ix, g);
-    default: 
+    switch (t) {
+    case 1: return parse_wkb_point(wkb, len, i, s, z, m, d, ix, g);
+    case 2: return parse_wkb_linestring(wkb, len, i, s, z, m, d, ix, g);
+    case 3: return parse_wkb_polygon(wkb, len, i, s, z, m, d, ix, g);
+    case 4: return parse_wkb_multipoint(wkb, len, i, s, z, m, d, ix, g);
+    case 5: return parse_wkb_multilinestring(wkb, len, i, s, z, m, d, ix, g);
+    case 6: return parse_wkb_multipolygon(wkb, len, i, s, z, m, d, ix, g);
+    case 7: return parse_wkb_geometrycollection(wkb, len, i, s, z, m, d, ix, g);
+    default:
         *g = make_parse_error("invalid type");
         return PARSE_FAIL;
     }
@@ -14003,10 +14465,15 @@ invalid:
 }
 
 /// Parse Well-known binary (WKB).
+///
+/// Both the ISO dimension offsets (type +1000/+2000/+3000) and the PostGIS
+/// EWKB type-word flags (0x80000000 = Z, 0x40000000 = M, 0x20000000 = SRID)
+/// are accepted for 3D/4D input.
+///
 /// @param wkb WKB data
 /// @param len Length of data
 /// @returns A geometry or an error. Use tg_geom_error() after parsing to check
-/// for errors. 
+/// for errors.
 /// @see tg_parse_wkb_ix()
 /// @see tg_geom_error()
 /// @see tg_geom_wkb()
@@ -14052,7 +14519,7 @@ static void write_wkb_type(struct writer *wr, const struct head *head) {
 }
 
 static void write_posn_wkb(struct writer *wr, struct tg_point posn) {
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#ifndef IS_BIG_ENDIAN
     if (wr->count+16 < wr->n) {
         memcpy(wr->dst+wr->count, &posn, 16);
         wr->count += 16;
@@ -14065,7 +14532,7 @@ static void write_posn_wkb(struct writer *wr, struct tg_point posn) {
 
 static void write_posn_wkb_3(struct writer *wr, struct tg_point posn, double z)
 {
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#ifndef IS_BIG_ENDIAN
     if (wr->count+24 < wr->n) {
         memcpy(wr->dst+wr->count, ((double[3]){posn.x, posn.y, z}), 24);
         wr->count += 24;
@@ -14080,7 +14547,7 @@ static void write_posn_wkb_3(struct writer *wr, struct tg_point posn, double z)
 static void write_posn_wkb_4(struct writer *wr, struct tg_point posn, 
     double z, double m)
 {
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#ifndef IS_BIG_ENDIAN
     if (wr->count+32 < wr->n) {
         memcpy(wr->dst+wr->count, ((double[4]){posn.x, posn.y, z, m}), 32);
         wr->count += 32;
@@ -14097,7 +14564,7 @@ static int write_ring_points_wkb(struct writer *wr, const struct tg_ring *ring)
 {
     write_uint32le(wr, ring->npoints);
     size_t needed = ring->npoints*16;
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#ifndef IS_BIG_ENDIAN
     if (wr->count+needed <= wr->n) {
         memcpy(wr->dst+wr->count, ring->points, needed);
         wr->count += needed;
@@ -14316,10 +14783,9 @@ static void write_geom_multipoint_wkb(const struct tg_geom *geom,
     int ncoords = geom->ncoords;
     int j = 0;
     write_uint32le(wr, geom->multi->ngeoms);
-    struct head head = { 
-        .type = TG_POINT, 
-        .flags = (geom->head.flags&(HAS_Z|HAS_M)),
-    };
+    struct head head = { 0 };
+    head.type = TG_POINT;
+    head.flags |= geom->head.flags&(HAS_Z|HAS_M);
     for (int i = 0; i < geom->multi->ngeoms; i++) {
         struct tg_point point = tg_geom_point(geom->multi->geoms[i]);
         write_wkb_type(wr, &head);
@@ -14350,10 +14816,9 @@ static void write_geom_multilinestring_wkb(const struct tg_geom *geom,
     }
     int dims = tg_geom_dims(geom);
     write_uint32le(wr, geom->multi->ngeoms);
-    struct head head = { 
-        .type = TG_LINESTRING, 
-        .flags = (geom->head.flags&(HAS_Z|HAS_M)),
-    };
+    struct head head = { 0 };
+    head.type = TG_LINESTRING;
+    head.flags |= geom->head.flags&(HAS_Z|HAS_M);
     const double *pcoords = geom->coords;
     int ncoords = geom->ncoords;
     int n;
@@ -14391,10 +14856,9 @@ static void write_geom_multipolygon_wkb(const struct tg_geom *geom,
     }
     int dims = tg_geom_dims(geom);
     write_uint32le(wr, geom->multi->ngeoms);
-    struct head head = { 
-        .type = TG_POLYGON, 
-        .flags = (geom->head.flags&(HAS_Z|HAS_M)),
-    };
+    struct head head = { 0 };
+    head.type = TG_POLYGON;
+    head.flags |= geom->head.flags&(HAS_Z|HAS_M);
     const double *pcoords = geom->coords;
     int ncoords = geom->ncoords;
     int n;
@@ -14492,7 +14956,7 @@ static void write_geom_wkb(const struct tg_geom *geom, struct writer *wr) {
 /// @param n Maximum number of bytes to be used in the buffer.
 /// @return  The number of characters needed to store the content into the
 /// buffer.
-/// If the returned length is greater than n, then only a parital copy
+/// If the returned length is greater than n, then only a partial copy
 /// occurred, for example:
 ///
 /// ```
@@ -14525,7 +14989,7 @@ size_t tg_geom_wkb(const struct tg_geom *geom, uint8_t *dst, size_t n) {
 /// @param n Maximum number of bytes to be used in the buffer.
 /// @return  The number of characters, not including the null-terminator, 
 /// needed to store the content into the C string buffer.
-/// If the returned length is greater than n-1, then only a parital copy
+/// If the returned length is greater than n-1, then only a partial copy
 /// occurred, for example:
 ///
 /// ```
@@ -14567,17 +15031,19 @@ size_t tg_geom_hex(const struct tg_geom *geom, char *dst, size_t n) {
     return count*2;
 }
 
-static size_t parse_geobin(const uint8_t *geobin, size_t len, size_t i,
+static size_t parse_geobin(const uint8_t *geobin, size_t len, size_t i, 
     size_t depth, enum tg_index ix, struct tg_geom **g);
 
 static struct tg_geom *parse_hex(const char *hex, size_t len, enum tg_index ix)
 {
-    static const uint8_t hextoks[256] = {
-        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,01,2,3,4,5,6,7,8,9,10,0,0,0,0,0,
-        0,0,11,12,13,14,15,16,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-        0,0,0,0,0,11,12,13,14,15,16,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    #define _ 0
+    static const uint8_t hextoks[256] = { 
+        _,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,
+        _,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,01,2,3,4,5,6,7,8,9,10,_,_,_,_,_,
+        _,_,11,12,13,14,15,16,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,
+        _,_,_,_,_,11,12,13,14,15,16,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,
     };
+    #undef _
     uint8_t *dst = NULL;
     bool must_free = false;
     if (len == 0 || (len&1) == 1) goto invalid;
@@ -14593,7 +15059,7 @@ static struct tg_geom *parse_hex(const char *hex, size_t len, enum tg_index ix)
     for (size_t i = 0; i < len; i += 2) {
         uint8_t b0 = hextoks[(uint8_t)hex[i+0]];
         uint8_t b1 = hextoks[(uint8_t)hex[i+1]];
-        if (b0 == 0 || b1 == 0) goto invalid;
+        if (!b0 || !b1) goto invalid;
         dst[j] = ((b0-1)<<4)|(b1-1);
         j++;
     }
@@ -14649,7 +15115,7 @@ struct tg_geom *tg_parse_hex_ix(const char *hex, enum tg_index ix) {
     return tg_parse_hexn_ix(hex, hex?strlen(hex):0, ix);
 }
 
-/// Parse hex encoded Well-known binary (WKB) or GeoBIN with an included data
+/// Parse hex encoded Well-known binary (WKB) or GeoBIN with an included data 
 /// length.
 /// @param hex Hex data
 /// @param len Length of data
@@ -14681,6 +15147,10 @@ double tg_ring_area(const struct tg_ring *ring) {
     // The ring area has already been calculated by process_points.
     return ring->area;
 }
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846264338327950288
+#endif
 
 /// Calculate the perimeter length of a ring.
 double tg_ring_perimeter(const struct tg_ring *ring) {
@@ -15055,6 +15525,10 @@ bool tg_line_nearest_segment(const struct tg_line *line,
 /// Tests whether two geometries are topologically equal.
 /// @see GeometryPredicates
 bool tg_geom_equals(const struct tg_geom *a, const struct tg_geom *b) {
+    if (!a || !b) return false;
+    bool a_empty = tg_geom_is_empty(a);
+    bool b_empty = tg_geom_is_empty(b);
+    if (a_empty || b_empty) return a_empty && b_empty;
     return tg_geom_within(a, b) && tg_geom_contains(a, b);
 }
 
@@ -15128,6 +15602,47 @@ int tg_geom_de9im_dims(const struct tg_geom *geom) {
     return dims;
 }
 
+static void fixup_ystripes_pointers(struct ystripes *dst,
+    const struct ystripes *src)
+{
+    for (int i = 0; i < dst->nstripes; i++) {
+        size_t off = (uintptr_t)(src->stripes[i].indexes)-(uintptr_t)(src);
+        dst->stripes[i].indexes = (void*)((uintptr_t)(dst)+off);
+    }
+}
+
+static void fixup_index_pointers(struct index *dst, const struct index *src) {
+    for (int i = 0; i < dst->nlevels; i++) {
+        size_t off = (uintptr_t)(src->levels[i].rects)-(uintptr_t)(src);
+        dst->levels[i].rects = (void*)((uintptr_t)(dst)+off);
+    }
+}
+
+// Copy a ring from src to dst. It's expected that dst is an allocation that
+// is exactly the same size as src. Also if dst has ystripes then that must
+// be a defined pointer that is set to dst->ystripes before calling this 
+// function, and that pointer is to an allocation that is exactly the same
+// size as src->ystripes.
+static void ring_copy(struct tg_ring *dst, const struct tg_ring *src,
+    size_t size)
+{
+    struct ystripes *dst_ystripes = dst->ystripes;
+    memcpy(dst, src, size);
+    rc_init(&dst->head.rc);
+    rc_retain(&dst->head.rc);
+    dst->head.noheap = 0;
+    if (src->ystripes && dst_ystripes) {
+        memcpy(dst_ystripes, src->ystripes, src->ystripes->memsz);
+        fixup_ystripes_pointers(dst_ystripes, src->ystripes);
+        dst->ystripes = dst_ystripes;
+    }
+    if (src->index) {
+        size_t off = (uintptr_t)(src->index)-(uintptr_t)(src);
+        dst->index = (void*)((uintptr_t)(dst)+off);
+        fixup_index_pointers(dst->index, src->index);
+    }
+}
+
 /// Copies a ring
 /// @param ring Input ring, caller retains ownership.
 /// @return A duplicate of the provided ring. 
@@ -15144,18 +15659,14 @@ struct tg_ring *tg_ring_copy(const struct tg_ring *ring) {
     if (!ring2) {
         return NULL;
     }
-    memcpy(ring2, ring, size);
-    rc_init(&ring2->head.rc);
-    rc_retain(&ring2->head.rc);
-    ring2->head.noheap = 0;
     if (ring->ystripes) {
         ring2->ystripes = tg_malloc(ring->ystripes->memsz);
         if (!ring2->ystripes) {
             tg_free(ring2);
             return NULL;
         }
-        memcpy(ring2->ystripes, ring->ystripes, ring->ystripes->memsz);
     }
+    ring_copy(ring2, ring, size);
     return ring2;
 }
 
@@ -15278,7 +15789,7 @@ static struct tg_geom *geom_copy(const struct tg_geom *geom) {
                 if (!geom2->multi->index) {
                     goto fail;
                 }
-                memcpy(geom2->multi->index, geom->multi->index,
+                memcpy(geom2->multi->index, geom->multi->index, 
                     geom->multi->index->memsz);
             }
             if (geom->multi->ixgeoms) {
@@ -15303,12 +15814,13 @@ static struct tg_geom *geom_copy(const struct tg_geom *geom) {
     }
     if (geom->error) {
         // error and xjson share the same memory, so this copy covers both.
-        size_t esize = strlen(geom->error)+1;
+        size_t esize = geom->msglen+1;
         geom2->error = tg_malloc(esize);
         if (!geom2->error) {
             goto fail;
         }
         memcpy(geom2->error, geom->error, esize);
+        geom2->msglen = geom->msglen;
     }
     return geom2;
 fail:
@@ -15513,7 +16025,7 @@ geobin:
 
 /// Utility for returning an error message wrapped in a geometry.
 /// This operation does not return a real geometry, only an error message,
-/// which may be useful for generating custom errors from operations
+/// which may be useful for generating custom errors from operations 
 /// outside of the TG library.
 struct tg_geom *tg_geom_new_error(const char *error) {
     return error?make_parse_error("%s", error):0;
@@ -15529,9 +16041,8 @@ void tg_geom_setnoheap(struct tg_geom *geom) {
 /// Parse GeoBIN binary using provided indexing option.
 /// @param geobin GeoBIN data
 /// @param len Length of data
-/// @param ix Indexing option, e.g. TG_NONE, TG_NATURAL, TG_YSTRIPES
 /// @returns A geometry or an error. Use tg_geom_error() after parsing to check
-/// for errors.
+/// for errors. 
 /// @see tg_parse_geobin_ix()
 /// @see tg_geom_error()
 /// @see tg_geom_geobin()
@@ -15541,7 +16052,7 @@ struct tg_geom *tg_parse_geobin(const uint8_t *geobin, size_t len) {
     return tg_parse_geobin_ix(geobin, len, 0);
 }
 
-static size_t parse_geobin(const uint8_t *geobin, size_t len, size_t i,
+static size_t parse_geobin(const uint8_t *geobin, size_t len, size_t i, 
     size_t depth, enum tg_index ix, struct tg_geom **g)
 {
     if (i == len) goto invalid;
@@ -15655,13 +16166,14 @@ static size_t parse_geobin(const uint8_t *geobin, size_t len, size_t i,
             return PARSE_FAIL;
         }
         memcpy(geom->xjson, xjson, xjsonlen+1);
+        geom->msglen = xjsonlen;
     }
     *g = geom;
     return i;
 invalid:
     *g = make_parse_error("invalid binary");
     return PARSE_FAIL;
-
+    
 }
 
 /// Parse GeoBIN binary using provided indexing option.
@@ -15669,7 +16181,7 @@ invalid:
 /// @param len Length of data
 /// @param ix Indexing option, e.g. TG_NONE, TG_NATURAL, TG_YSTRIPES
 /// @returns A geometry or an error. Use tg_geom_error() after parsing to check
-/// for errors.
+/// for errors. 
 /// @see tg_parse_geobin()
 struct tg_geom *tg_parse_geobin_ix(const uint8_t *geobin, size_t len,
     enum tg_index ix)
@@ -15692,7 +16204,7 @@ static void write_base_geom_geobin(const struct tg_geom *geom,
 {
     // extra json section
     const char *xjson = tg_geom_extra_json(geom);
-
+    
     // write head byte
     if ((geom->head.flags&IS_FEATURE_COL) == IS_FEATURE_COL) {
         write_byte(wr, 0x04);
@@ -15704,7 +16216,7 @@ static void write_base_geom_geobin(const struct tg_geom *geom,
     } else {
         write_byte(wr, 0x02);
     }
-
+    
     // mbr section
     double min[4], max[4];
     int dims = tg_geom_fullrect(geom, min, max);
@@ -15715,12 +16227,12 @@ static void write_base_geom_geobin(const struct tg_geom *geom,
     for (int i = 0; i < dims; i++) {
         write_doublele(wr, max[i]);
     }
-
+    
     if (xjson) {
         write_string(wr, xjson);
     }
     write_byte(wr, 0);
-
+    
     if ((geom->head.flags&IS_FEATURE_COL) == IS_FEATURE_COL) {
         // write feature collection
         int ngeoms = tg_geom_num_geometries(geom);
@@ -15801,7 +16313,7 @@ static void write_geom_geobin(const struct tg_geom *geom, struct writer *wr) {
 /// @param n Maximum number of bytes to be used in the buffer.
 /// @return  The number of characters needed to store the content into the
 /// buffer.
-/// If the returned length is greater than n, then only a parital copy
+/// If the returned length is greater than n, then only a partial copy
 /// occurred, for example:
 ///
 /// ```
